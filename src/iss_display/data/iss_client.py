@@ -22,9 +22,11 @@ logger = logging.getLogger(__name__)
 _N2YO_URL = "https://api.n2yo.com/rest/v1/satellite/positions/25544/0/0/0/1/?apiKey={key}"
 
 # Per-request timeouts: (connect_timeout, read_timeout) in seconds.
-# A short connect timeout fails fast on unreachable hosts; a longer read
-# timeout tolerates the occasional slow response from wheretheiss.at.
-_TIMEOUT = (3.05, 8)
+# The connect timeout must tolerate a degraded path: a PMTU black hole
+# (seen Dec 2026, upstream path MTU 1492 vs wlan0's 1500) stretches the
+# TLS handshake to 8-15 s via retransmissions. Failing fast on that turns
+# a slow link into no data at all.
+_TIMEOUT = (20, 10)
 
 
 class ISSFetchError(Exception):

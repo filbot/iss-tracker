@@ -324,10 +324,13 @@ class ISSOrbitInterpolator:
             try:
                 self._thread_heartbeat = time.monotonic()
 
-                # Exponential backoff: 30s → 60s max
+                # Exponential backoff: 30s → 60s max. Clamp the exponent
+                # before raising: 2 ** failures is evaluated as an unbounded
+                # int before min() can cap it, and overflows float at ~1025
+                # consecutive failures (a ~17 h outage).
                 if self._consecutive_failures > 0:
                     backoff = min(
-                        _BACKOFF_BASE * (2 ** (self._consecutive_failures - 1)),
+                        _BACKOFF_BASE * (2 ** min(self._consecutive_failures - 1, 6)),
                         _BACKOFF_MAX
                     )
                     logger.debug(f"API backoff: {backoff:.0f}s (failures: {self._consecutive_failures})")
