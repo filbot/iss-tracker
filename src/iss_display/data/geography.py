@@ -1,54 +1,59 @@
-"""Simple geography library to map coordinates to common area designations."""
+"""Names the continent, ocean or sea under a coordinate.
+
+The lookup is a grid shipped with the package: one region per half-degree
+cell, built by tools/build_regions.py from the same Natural Earth land
+data as the globe.
+"""
 
 from __future__ import annotations
 
-from typing import NamedTuple, List, Optional
+from pathlib import Path
+from typing import List, Optional
+
+import numpy as np
+
+REGIONS_PATH = Path(__file__).resolve().parent.parent / "assets" / "regions.npz"
+
+# Size of one grid cell in degrees
+CELL_DEG = 0.5
+
+_grid: Optional[np.ndarray] = None
+_names: List[str] = []
 
 
-class Region(NamedTuple):
-    name: str
-    min_lat: float
-    max_lat: float
-    min_lon: float
-    max_lon: float
+def _load() -> None:
+    global _grid, _names
+    try:
+        with np.load(REGIONS_PATH) as data:
+            grid = data['grid']
+            names = [str(n) for n in data['names']]
+    except FileNotFoundError:
+        raise RuntimeError(
+            f"Region grid not found at {REGIONS_PATH}. "
+            "Run `python tools/build_regions.py` and commit the result."
+        ) from None
+    expected = (round(180 / CELL_DEG), round(360 / CELL_DEG))
+    if grid.shape != expected or int(grid.max()) >= len(names):
+        raise RuntimeError(
+            f"{REGIONS_PATH.name} holds a {grid.shape} grid with "
+            f"{len(names)} names, expected {expected}. "
+            "Run `python tools/build_regions.py` and commit the result."
+        )
+    _grid, _names = grid, names
 
 
-# Coarse bounding boxes for major land masses.
-# Order matters: checked sequentially.
-LAND_REGIONS: List[Region] = [
-    Region("Antarctica", -90, -75, -180, 180),
-    Region("Australia", -50, -10, 110, 180),
-    Region("S. America", -60, 15, -85, -35),
-    Region("N. America", 15, 85, -170, -50),
-    Region("Africa", -35, 38, -20, 55),
-    Region("Europe", 35, 72, -25, 60),
-    Region("Asia", 5, 80, 60, 180),
-    # Catch-all for SE Asia islands if not caught by Asia/Australia
-    Region("Asia", -10, 30, 90, 160), 
-]
+def region_names() -> List[str]:
+    """Every name get_common_area_name can return."""
+    if _grid is None:
+        _load()
+    return list(_names)
 
 
 def get_common_area_name(lat: float, lon: float) -> str:
-    """
-    Returns a common area designation (Continent or Ocean) for the given coordinates.
-    """
-    
-    # 1. Check Land Regions
-    for region in LAND_REGIONS:
-        if (region.min_lat <= lat <= region.max_lat) and (region.min_lon <= lon <= region.max_lon):
-            return region.name
-
-    # 2. Fallback to Oceans
-    if lat > 65:
-        return "Arctic"
-    if lat < -60:
-        return "Southern"
-
-    if -80 <= lon <= 20:
-        return "Atlantic"
-
-    if 20 < lon <= 100:
-        return "Indian"
-
-    # Pacific is the rest (roughly 100 to 180 and -180 to -80)
-    return "Pacific"
+    """Return the continent, ocean or sea at the given coordinates."""
+    if _grid is None:
+        _load()
+    rows, cols = _grid.shape
+    row = min(max(int((90.0 - lat) / CELL_DEG), 0), rows - 1)
+    col = int((lon + 180.0) / CELL_DEG) % cols
+    return _names[_grid[row, col]]

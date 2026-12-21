@@ -245,7 +245,7 @@ The default view is a rotating globe with a glowing marker at the ISS position. 
 | Label | Meaning |
 |-------|---------|
 | **LAT / LON** | Latitude and longitude below the ISS |
-| **OVER** | The continent or ocean the ISS is flying over |
+| **OVER** | The continent, ocean, or sea below the ISS |
 | **ALT** | Altitude in km |
 | **VEL** | Speed in km/h |
 | **LAST** | Time since the last position update, like `38s`, `12m`, or `47h` |
@@ -411,6 +411,18 @@ Rendering takes about 20 seconds at `110m` on a 12-core Mac, and about 2 minutes
 
 Earlier versions rendered the globe on the Pi and cached it in `var/frame_cache/`. Nothing uses that folder now, so you can delete it after updating.
 
+### Region names
+
+The **OVER** label comes from `src/iss_display/assets/regions.npz`, a grid that names the continent, ocean, or sea in every half-degree cell of the globe. Land is taken from the same Natural Earth data as the globe, so the label changes where the drawn coastline does. Islands too small for that data, such as Bermuda, read as the ocean around them.
+
+The grid is committed to the repo. `tools/build_regions.py` rebuilds it, which you only need after changing `map_resolution` or editing the continent and ocean outlines in that script:
+
+```bash
+pip install -e '.[render]'
+python tools/build_regions.py
+git add src/iss_display/assets/regions.npz
+```
+
 ### The systemd service
 
 `deploy/iss-display.service` runs the app as a systemd user service. A watchdog restarts the process if it stops responding for 60 seconds, and crashes are retried with a backoff from 5 to 60 seconds. On stop, the app turns off the backlight and releases GPIO.
@@ -453,16 +465,18 @@ iss-tracker/
 ├── src/iss_display/
 │   ├── app/main.py                     # Entry point, main loop, view toggling
 │   ├── assets/globe_frames.npz         # Pre-rendered globe frames
+│   ├── assets/regions.npz              # Region grid behind the OVER label
 │   ├── display/lcd_driver.py           # ST7796S SPI driver, rendering engine
 │   ├── display/globe_frames.py         # Loads and checks the globe frames
 │   ├── data/iss_client.py              # ISS position API client with fallbacks
 │   ├── data/astros_client.py           # People in Space API client
-│   ├── data/geography.py               # Region name lookup
+│   ├── data/geography.py               # Looks up the region under a coordinate
 │   ├── config.py                       # Settings from environment variables
 │   ├── systemd.py                      # sd_notify (ready, watchdog, stopping)
 │   └── theme.py                        # Theme TOML loader, cascade resolution
 ├── tests/                              # pytest unit tests
 ├── tools/render_globe.py               # Renders the globe frames with Cartopy
+├── tools/build_regions.py              # Builds the region grid with Cartopy
 ├── var/previews/                       # Preview PNGs (--preview-only mode)
 ├── start.sh                            # Manual start script
 └── stop.sh                             # Manual stop script
