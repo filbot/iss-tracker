@@ -13,7 +13,10 @@ import requests
 logger = logging.getLogger(__name__)
 
 _ASTROS_URL = "https://corquaid.github.io/international-space-station-APIs/JSON/people-in-space.json"
-_TIMEOUT = (3.05, 8)
+# (connect, read) seconds. The connect timeout matches the ISS client's: a
+# degraded path can stretch a TLS handshake past 10 s, and failing fast on
+# that turns a slow link into no data at all.
+_TIMEOUT = (20, 10)
 _REFRESH_INTERVAL = 300.0  # 5 minutes
 _RETRY_AFTER_FAILURE = 60.0  # back off to this cadence after a failed fetch
 
@@ -41,9 +44,7 @@ class CrewMember:
 
 @dataclass(frozen=True)
 class AstrosData:
-    count: int
     crew: List[CrewMember]
-    timestamp: float
     expedition: Optional[int] = None  # current ISS expedition number
     # Monotonic fetch time, for showing data age. The wall clock can't be
     # used: the Pi has no RTC and steps its clock after boot.
@@ -62,7 +63,6 @@ class AstrosClient:
         self._session = requests.Session()
         self._lock = threading.Lock()
         self._cached: Optional[AstrosData] = None
-        self._last_fetch: float = 0.0
         self._consecutive_failures: int = 0
 
         self._stop = threading.Event()
@@ -84,14 +84,6 @@ class AstrosClient:
         """Return the most recent cached crew data without blocking on I/O."""
         with self._lock:
             return self._cached
-
-    def reset_session(self) -> None:
-        """Close and recreate the HTTP session."""
-        try:
-            self._session.close()
-        except Exception:
-            logger.debug("Astros session close failed", exc_info=True)
-        self._session = requests.Session()
 
     def _do_fetch(self) -> None:
         """Single fetch attempt; updates cache on success, leaves it on failure."""
@@ -119,19 +111,16 @@ class AstrosClient:
 
             expedition = data.get("iss_expedition")
             new_data = AstrosData(
-                count=data.get("number", len(crew)),
                 crew=crew,
-                timestamp=time.time(),
                 expedition=expedition if isinstance(expedition, int) else None,
             )
             with self._lock:
                 recovered_after = self._consecutive_failures
                 self._cached = new_data
-                self._last_fetch = time.monotonic()
                 self._consecutive_failures = 0
             if recovered_after > 0:
                 logger.info("Astros API recovered after %d failures", recovered_after)
-            logger.debug("Fetched astros: %d people", new_data.count)
+            logger.debug("Fetched astros: %d people", len(crew))
         except Exception as e:
             with self._lock:
                 self._consecutive_failures += 1

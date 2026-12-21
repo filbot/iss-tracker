@@ -41,7 +41,7 @@ BUSY = LIVE + [
 
 def crew_data(rows, age_sec=0, expedition=75):
     crew = [CrewMember(name, craft, on_iss) for name, craft, on_iss in rows]
-    return AstrosData(count=len(crew), crew=crew, timestamp=time.time(),
+    return AstrosData(crew=crew,
                       expedition=expedition,
                       fetched_mono=time.monotonic() - age_sec)
 
