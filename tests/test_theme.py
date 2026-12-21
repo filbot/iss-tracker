@@ -1,10 +1,13 @@
 """Tests for the theme loader and the HUD style cascade."""
 
+import logging
 import tomllib
+
+import pytest
 
 from iss_display import theme
 from iss_display.theme import (
-    HudStyle, TextStyle, Theme, TopBarStyle, HudElement,
+    HudStyle, TextStyle, Theme, ThemeError, TopBarStyle, HudElement,
     resolve_border_color, resolve_text_style,
 )
 
@@ -50,3 +53,48 @@ def test_committed_theme_loads_as_written():
         raw = tomllib.load(f)
     assert theme.THEME.globe.num_frames == raw["globe"]["num_frames"]
     assert theme.THEME.globe.ocean_color == tuple(raw["globe"]["ocean_color"])
+
+
+def test_committed_theme_has_no_unknown_settings(caplog):
+    with caplog.at_level(logging.WARNING, logger=theme.__name__):
+        theme.load_theme(theme._find_theme_toml())
+    assert caplog.records == []
+
+
+def test_missing_file_uses_the_defaults():
+    assert theme.load_theme(None) == Theme()
+
+
+def test_broken_toml_is_reported_with_the_file_name(tmp_path):
+    path = tmp_path / "theme.toml"
+    path.write_text("[globe]\nocean_color = [1, 2\n")
+    with pytest.raises(ThemeError, match="theme.toml is not valid TOML"):
+        theme.load_theme(path)
+
+
+@pytest.mark.parametrize("toml,message", [
+    ('[globe]\nocean_color = "#3ea0ce"', "ocean_color in \\[globe\\] must be a color"),
+    ("[globe]\nocean_color = [1, 2, 300]", "ocean_color in \\[globe\\] must be a color"),
+    ('[globe]\nnum_frames = "480"', "num_frames in \\[globe\\] must be a whole number"),
+    ("[globe]\nnum_frames = 480.5", "num_frames in \\[globe\\] must be a whole number"),
+    ('[hud.label]\nsize = "big"', "size in \\[hud.label\\] must be a whole number"),
+    ("[hud]\ntop = 5", "\\[hud.top\\] must be a table"),
+    ("[marker]\nfade_start = true", "fade_start in \\[marker\\] must be a number"),
+])
+def test_wrong_kind_of_value_names_the_setting(tmp_path, toml, message):
+    path = tmp_path / "theme.toml"
+    path.write_text(toml + "\n")
+    with pytest.raises(ThemeError, match=message):
+        theme.load_theme(path)
+
+
+def test_unknown_settings_warn_but_load(tmp_path, caplog):
+    path = tmp_path / "theme.toml"
+    path.write_text("[globe]\nocean_colour = [1, 2, 3]\n\n[hud.topp]\nheight = 40\n")
+    with caplog.at_level(logging.WARNING, logger=theme.__name__):
+        loaded = theme.load_theme(path)
+    assert loaded == Theme()
+    assert sorted(r.getMessage() for r in caplog.records) == [
+        "Unknown theme setting 'ocean_colour' in [globe], ignoring it",
+        "Unknown theme setting 'topp' in [hud], ignoring it",
+    ]

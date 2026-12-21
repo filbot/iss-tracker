@@ -304,56 +304,81 @@ class Theme:
 _logger = logging.getLogger(__name__)
 
 
-def _get_nested_type(cls: type, field_name: str):
-    """Return the dataclass type for a nested field, or None."""
-    try:
-        hints = get_type_hints(cls)
-    except Exception:
-        return None
-    hint = hints.get(field_name)
-    if hint is None:
-        return None
-    # Unwrap Optional[X] → X
+class ThemeError(RuntimeError):
+    """theme.toml can't be used as written. The message names the file and
+    the setting, since it is the last line the user sees before the app exits."""
+
+
+def _unwrap_optional(hint):
+    """Optional[X] → X; anything else unchanged."""
     if get_origin(hint) is Union:
         args = [a for a in get_args(hint) if a is not type(None)]
         if len(args) == 1:
-            hint = args[0]
-    if isinstance(hint, type) and hasattr(hint, '__dataclass_fields__'):
-        return hint
+            return args[0]
+    return hint
+
+
+def _is_number(val) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _check_value(hint, val) -> Optional[str]:
+    """Return what is wrong with a TOML value for a field of type *hint*,
+    or None if it fits."""
+    hint = _unwrap_optional(hint)
+    if hint == RGB:
+        ok = (isinstance(val, list) and len(val) == 3
+              and all(isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 255
+                      for c in val))
+        return None if ok else "must be a color like [255, 128, 0]"
+    if get_origin(hint) is tuple:
+        ok = isinstance(val, list) and all(isinstance(v, str) for v in val)
+        return None if ok else "must be a list of strings"
+    if hint is int:
+        return None if _is_number(val) and int(val) == val else "must be a whole number"
+    if hint is float:
+        return None if _is_number(val) else "must be a number"
+    if hint is str:
+        return None if isinstance(val, str) else "must be text in quotes"
     return None
 
 
-def _build(cls: type, data: dict, base=None):
+def _build(cls: type, data: dict, base=None, section: str = ""):
     """Build a frozen dataclass by merging TOML *data* over a *base* instance.
 
     Fields present in *data* override the base; missing fields keep the base
     value.  Nested dicts are recursed into using the base's value for that
     field, so parent-level defaults (like cell_width on HudElement) are
     preserved even when only a child key is set in TOML.
+
+    Raises ThemeError for a value of the wrong kind. Unknown keys only
+    warn, so a theme written for a newer version still loads.
     """
     if base is None:
         base = cls()
+    hints = get_type_hints(cls)
     kwargs = {}
-    known = {f.name for f in fields(cls)}
     for f in fields(cls):
-        if f.name in data:
-            val = data[f.name]
-            if isinstance(val, dict):
-                nested_cls = _get_nested_type(cls, f.name)
-                if nested_cls is not None:
-                    kwargs[f.name] = _build(nested_cls, val, base=getattr(base, f.name))
-                else:
-                    kwargs[f.name] = val
-            elif isinstance(val, list):
-                kwargs[f.name] = tuple(val)
-            else:
-                kwargs[f.name] = val
-        else:
+        if f.name not in data:
             kwargs[f.name] = getattr(base, f.name)
-    # Warn about unknown keys
+            continue
+        val = data[f.name]
+        hint = _unwrap_optional(hints[f.name])
+        where = f"{section}.{f.name}" if section else f.name
+        if isinstance(hint, type) and hasattr(hint, '__dataclass_fields__'):
+            if not isinstance(val, dict):
+                raise ThemeError(f"[{where}] must be a table, not a single value")
+            kwargs[f.name] = _build(hint, val, base=getattr(base, f.name), section=where)
+            continue
+        problem = _check_value(hint, val)
+        if problem:
+            raise ThemeError(f"{f.name} in [{section}] {problem}, got {val!r}")
+        kwargs[f.name] = tuple(val) if isinstance(val, list) else val
+    known = {f.name for f in fields(cls)}
     for key in data:
-        if key not in known and not isinstance(data[key], dict):
-            _logger.warning("Unknown theme key '%s' in [%s], skipping", key, cls.__name__)
+        if key not in known:
+            _logger.warning("Unknown theme setting '%s' in [%s], ignoring it",
+                            key, section or "top level")
     return cls(**kwargs)
 
 
@@ -367,25 +392,33 @@ def _find_theme_toml() -> Optional[Path]:
     return None
 
 
-def _load_theme() -> Theme:
-    """Load theme from theme.toml, falling back to built-in defaults."""
-    path = _find_theme_toml()
+def load_theme(path: Optional[Path]) -> Theme:
+    """Load a theme file over the built-in defaults (None = defaults only).
+
+    A file that can't be parsed or holds a value of the wrong kind raises
+    ThemeError. Falling back to the defaults instead would start the app
+    with a theme the committed globe frames don't match, and the resulting
+    "rendered for different [globe] settings" error points away from the
+    real mistake.
+    """
     if path is None:
         _logger.info("No theme.toml found, using built-in defaults")
         return Theme()
     try:
         with open(path, "rb") as f:
             data = tomllib.load(f)
+    except tomllib.TOMLDecodeError as exc:
+        raise ThemeError(f"{path} is not valid TOML: {exc}") from None
+    try:
         theme = _build(Theme, data)
-        _logger.info("Loaded theme from %s", path)
-        return theme
-    except Exception as exc:
-        _logger.warning("Failed to load theme.toml: %s — using built-in defaults", exc)
-        return Theme()
+    except ThemeError as exc:
+        raise ThemeError(f"{path}: {exc}") from None
+    _logger.info("Loaded theme from %s", path)
+    return theme
 
 
 # ── Module-level singleton ────────────────────────────────────────────────
 # Import this in rendering code:
 #   from iss_display.theme import THEME
 
-THEME = _load_theme()
+THEME = load_theme(_find_theme_toml())

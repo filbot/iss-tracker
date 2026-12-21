@@ -317,6 +317,9 @@ Redo [step 6](#6-give-your-user-access-to-the-pins), then log out and back in.
 **App exits with "rendered for different [globe] settings"**
 The globe frames don't match `theme.toml`, usually after a `[globe]` edit. Render them again as described in [Globe frames](#globe-frames).
 
+**App exits with a `ThemeError`**
+`theme.toml` has a mistake in it. The last line of the error names the file and the setting, for example `ocean_color in [globe] must be a color like [255, 128, 0]`. Fix that line and start the app again. A misspelled setting name isn't an error: the app logs `Unknown theme setting` and carries on with the default.
+
 **Service won't start or keeps restarting**
 Check the log: `journalctl --user -u iss-display -f`. If the display can't be initialized, the app exits so systemd can retry; look for the error just before each restart.
 
