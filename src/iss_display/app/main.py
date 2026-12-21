@@ -39,11 +39,10 @@ _BACKOFF_MAX = 60.0
 _REINIT_AFTER_ERRORS = 5
 _EXIT_AFTER_ERRORS = 20
 
-# Thread health: consider stale after 2 minutes without a successful fetch
+# Fetch thread health: consider it wedged after 2 minutes without a loop
+# heartbeat. A healthy loop beats before and after every fetch, and neither
+# a fetch nor a backoff wait lasts longer than about a minute.
 _THREAD_STALE_SEC = 120.0
-
-# Data staleness: if no successful fetch in this many seconds, force restart
-_MAX_DATA_AGE_SEC = 600.0
 
 # Position extrapolation cap: never dead-reckon further than this past the
 # last real fix. Beyond it the marker holds at the last extrapolated point
@@ -58,10 +57,6 @@ _MAX_EXTRAPOLATION_SEC = 300.0
 _MAX_VELOCITY_DT_SEC = 90.0
 
 _NOMINAL_LON_VELOCITY = 360.0 / ISS_ORBITAL_PERIOD_SEC  # deg/s
-
-# Futile-restart log decimation: during a prolonged outage the fetch thread
-# is restarted every ~30s forever; log the first few then one per this many.
-_LOG_EVERY_N_RESTARTS = 20  # ~one WARNING per 10 minutes
 
 # Render thread: consider stuck if no heartbeat for this long
 _RENDER_STALE_SEC = 10.0
@@ -107,20 +102,13 @@ class ISSOrbitInterpolator:
         self._thread: Optional[threading.Thread] = None
         # Interruptible sleep for the fetch loop (set by stop/restart)
         self._stop_evt = threading.Event()
-        # Generation token: a restarted loop gets a new generation, and stale
-        # threads that outlived their 2s join (stuck in a backoff sleep) exit
-        # at their next check instead of looping forever alongside the new
-        # thread. Without this, prolonged outages slowly accumulate orphan
-        # fetch threads, all hammering the API.
+        # Generation token: a restarted loop gets a new generation, so a
+        # wedged thread that outlived its 2s join exits at its next check
+        # instead of fetching alongside its replacement.
         self._generation = 0
 
-        # API backoff state. Not reset on thread restart — during a prolonged
-        # outage this keeps the backoff pinned at max instead of snapping back
-        # to the short interval every time the health check recycles the thread.
+        # API backoff state
         self._consecutive_failures = 0
-
-        # Health-driven restarts since the last successful fetch (log decimation)
-        self._consecutive_restarts = 0
 
         # Stats
         self._api_calls = 0
@@ -132,12 +120,9 @@ class ISSOrbitInterpolator:
         # Set once the first fix arrives (see wait_for_first_fix)
         self._first_fix_evt = threading.Event()
 
-    def start(self, *, quiet: bool = False):
+    def start(self):
         """Start background API fetching. Returns at once: the first fetch
         runs on the fetch thread, never on the caller's.
-
-        quiet suppresses the INFO start log — used by restart_if_needed's
-        decimated restarts so an extended outage doesn't flood the journal.
         """
         self._running = True
         self._thread_heartbeat = time.monotonic()
@@ -146,10 +131,7 @@ class ISSOrbitInterpolator:
             target=self._fetch_loop, args=(self._generation,), daemon=True
         )
         self._thread.start()
-        logger.log(
-            logging.DEBUG if quiet else logging.INFO,
-            "ISS Interpolator started (API interval: %ss)", self.api_interval,
-        )
+        logger.info("ISS Interpolator started (API interval: %ss)", self.api_interval)
 
     def wait_for_first_fix(self, timeout: float) -> bool:
         """Block until the first fix arrives or timeout passes.
@@ -173,52 +155,32 @@ class ISSOrbitInterpolator:
         )
 
     def is_healthy(self) -> bool:
-        """Check if the fetch thread is alive, responsive, and delivering data."""
+        """Check that the fetch thread is alive and its loop is turning.
+
+        Deliberately says nothing about whether fetches succeed: stale data
+        means the network or the API is down, which the loop already retries
+        with backoff. Restarting the thread cannot fix either.
+        """
         if self._thread is None or not self._thread.is_alive():
-            logger.debug("Health check: thread dead")
             return False
-        if time.monotonic() - self._thread_heartbeat > _THREAD_STALE_SEC:
-            logger.debug("Health check: heartbeat stale (%.0fs)",
-                         time.monotonic() - self._thread_heartbeat)
-            return False
-        if (self._last_fetch_time is not None
-                and time.monotonic() - self._last_fetch_time > _MAX_DATA_AGE_SEC):
-            logger.debug("Health check: data stale (%.0fs)",
-                         time.monotonic() - self._last_fetch_time)
-            return False
-        return True
+        return time.monotonic() - self._thread_heartbeat <= _THREAD_STALE_SEC
 
     def restart_if_needed(self) -> bool:
-        """Restart the fetch thread if it has died. Returns True if restarted."""
+        """Restart the fetch thread if it has died or wedged. Returns True if restarted."""
         if self.is_healthy():
-            if self._consecutive_restarts > 0:
-                logger.info(
-                    "Fetch thread recovered after %d restarts",
-                    self._consecutive_restarts,
-                )
-                self._consecutive_restarts = 0
             return False
-        self._consecutive_restarts += 1
-        # During a dead-network outage this path fires every ~30s forever;
-        # decimate after the first few so the journal (on SD card) isn't
-        # churned with thousands of identical warnings.
-        loud = (self._consecutive_restarts <= 3
-                or self._consecutive_restarts % _LOG_EVERY_N_RESTARTS == 0)
-        if loud:
-            logger.warning(
-                "Fetch thread unhealthy, restarting (restart #%d, failures=%d, data_age=%.0fs)",
-                self._consecutive_restarts,
-                self._consecutive_failures,
-                (time.monotonic() - self._last_fetch_time
-                 if self._last_fetch_time is not None else -1),
-            )
+        logger.warning(
+            "Fetch thread %s, restarting (failures=%d)",
+            "wedged" if self._thread and self._thread.is_alive() else "died",
+            self._consecutive_failures,
+        )
         self._running = False
         self._stop_evt.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
         self._stop_evt.clear()
         self.client.reset_session()
-        self.start(quiet=not loud)
+        self.start()
         return True
 
     def get_telemetry(self) -> Optional[ISSFix]:
