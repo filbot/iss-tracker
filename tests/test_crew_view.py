@@ -1,15 +1,12 @@
 """Tests for the People in Space view: everything drawn must stay on screen."""
 
-import dataclasses
 import time
 
 import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from iss_display.config import Settings
 from iss_display.data.astros_client import AstrosClient, AstrosData, CrewMember
-from iss_display.display.lcd_driver import LcdDisplay
 
 MARGIN = 8
 
@@ -47,17 +44,6 @@ def crew_data(rows, age_sec=0, expedition=75):
     return AstrosData(count=len(crew), crew=crew, timestamp=time.time(),
                       expedition=expedition,
                       fetched_mono=time.monotonic() - age_sec)
-
-
-@pytest.fixture(scope="module")
-def lcd(tmp_path_factory):
-    settings = dataclasses.replace(
-        Settings.load(), preview_only=True,
-        preview_dir=tmp_path_factory.mktemp("previews"),
-    )
-    display = LcdDisplay(settings)
-    display._save_preview = lambda *_args, **_kwargs: None
-    return display
 
 
 def render(lcd, data):

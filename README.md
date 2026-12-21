@@ -489,7 +489,7 @@ pip install pytest
 pytest
 ```
 
-The tests cover the position interpolator, the ISS API client, the region lookup, the view switch, the People in Space layout, and whether the committed globe frames match `theme.toml`. They don't need the display attached.
+The tests cover the position interpolator and its fetch loop, the ISS API client, the region lookup, the view switch, both views' rendering, the theme loader, and whether the committed globe frames match `theme.toml`. They don't need the display attached.
 
 ---
 
