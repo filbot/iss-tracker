@@ -35,6 +35,7 @@ class Settings:
     gpio_rst: int
     gpio_bl: int
     gpio_toggle: int
+    toggle_invert: bool
     spi_bus: int
     spi_device: int
     spi_speed_hz: int
@@ -56,6 +57,7 @@ class Settings:
             gpio_rst=int(os.getenv("GPIO_RST", "27")),
             gpio_bl=int(os.getenv("GPIO_BL", "18")),
             gpio_toggle=int(os.getenv("GPIO_TOGGLE", "17")),
+            toggle_invert=_as_bool(os.getenv("TOGGLE_INVERT", "false"), default=False),
             spi_bus=int(os.getenv("SPI_BUS", "0")),
             spi_device=int(os.getenv("SPI_DEVICE", "0")),
             spi_speed_hz=int(os.getenv("SPI_SPEED_HZ", "48000000")),

@@ -356,25 +356,32 @@ class ISSOrbitInterpolator:
 class ViewToggle:
     """Polls a GPIO toggle switch to determine the active display view.
 
-    ON (LOW / closed to GND) = ISS tracker view
-    OFF (HIGH / open, pulled up) = Crew view
+    OFF (HIGH / open, pulled up) = ISS tracker view
+    ON (LOW / closed to GND) = Crew view
 
+    An unwired pin reads the same as an open switch, so a build with no
+    switch stays on the ISS view. invert=True swaps the two positions, for
+    a mounted switch whose closed position should show the ISS view.
     In preview mode (no GPIO), defaults to ISS view.
     """
 
     ISS_VIEW = 0
     CREW_VIEW = 1
 
-    def __init__(self, gpio_pin: int, preview_mode: bool):
+    def __init__(self, gpio_pin: int, preview_mode: bool, invert: bool = False):
         self._pin = gpio_pin
         self._preview = preview_mode
+        self._invert = invert
         self._current_view = self.ISS_VIEW
         self._prev_view = self.ISS_VIEW
 
         if not preview_mode and _HW_AVAILABLE:
             # GPIO.setmode already called by ST7796S._init_gpio() before us
             GPIO.setup(self._pin, GPIO.IN, pull_up_down=GPIO.PUD_UP)
-            logger.info("Toggle switch initialized on GPIO %d", self._pin)
+            logger.info(
+                "Toggle switch initialized on GPIO %d%s",
+                self._pin, " (inverted)" if invert else "",
+            )
         else:
             logger.info("Toggle switch: preview mode, defaulting to ISS view")
 
@@ -387,9 +394,13 @@ class ViewToggle:
 
         try:
             pin_state = GPIO.input(self._pin)
-            # LOW (0) = switch closed to GND = ISS view
-            # HIGH (1) = switch open, pulled up = Crew view
-            self._current_view = self.CREW_VIEW if pin_state else self.ISS_VIEW
+            # HIGH (1) = switch open or absent, pulled up = ISS view
+            # LOW (0) = switch closed to GND = Crew view
+            # invert swaps the two.
+            switch_open = bool(pin_state)
+            self._current_view = (
+                self.ISS_VIEW if switch_open != self._invert else self.CREW_VIEW
+            )
         except Exception as e:
             logger.warning("Toggle switch read failed: %s", e)
 
@@ -694,7 +705,7 @@ def run_loop(settings: Settings) -> None:
 
     # Toggle switch: GPIO input, or preview mode fallback
     preview_mode = settings.preview_only or not _HW_AVAILABLE
-    toggle = ViewToggle(settings.gpio_toggle, preview_mode)
+    toggle = ViewToggle(settings.gpio_toggle, preview_mode, settings.toggle_invert)
 
     def signal_handler(sig, frame):
         nonlocal running
@@ -745,7 +756,7 @@ def run_loop(settings: Settings) -> None:
             renderer.set_view(ViewToggle.CREW_VIEW)
             crew_data = astros_client.get_astros()
             renderer.set_crew_data(crew_data)
-            logger.info("Starting in CREW view (toggle switch off)")
+            logger.info("Starting in CREW view")
 
         hud_composer.start()
         renderer.start()

@@ -258,7 +258,9 @@ A list of every astronaut currently in orbit, grouped by spacecraft. It refreshe
 
 ### Switching views
 
-With a latching switch wired between **GPIO 17** and **GND**, closing the switch shows the ISS Tracker and opening it shows People in Space. Without a switch, the ISS Tracker is always shown. You can change the pin with `GPIO_TOGGLE` in `.env`.
+With a latching switch wired between **GPIO 17** and **GND**, opening the switch shows the ISS Tracker and closing it shows People in Space. Without a switch, the ISS Tracker is always shown. You can change the pin with `GPIO_TOGGLE` in `.env`.
+
+If your switch is already mounted and you'd rather the closed position showed the ISS Tracker, set `TOGGLE_INVERT=true` in `.env` and restart the app. That swaps the two positions.
 
 ---
 
@@ -311,6 +313,7 @@ Check the log: `journalctl --user -u iss-display -f`. If the display can't be in
 | `GPIO_RST` | `27` | LCD reset pin |
 | `GPIO_BL` | `18` | LCD backlight pin |
 | `GPIO_TOGGLE` | `17` | View toggle switch pin |
+| `TOGGLE_INVERT` | `false` | Set to `true` to swap the switch positions, so closed shows the ISS Tracker and open shows People in Space. Leave it `false` if you have no switch. |
 | `SPI_BUS` | `0` | SPI bus the display is on |
 | `SPI_DEVICE` | `0` | SPI chip select the display is on |
 | `SPI_SPEED_HZ` | `48000000` | SPI clock speed. 66.7 MHz is verified on the author's unit with a pinned 400 MHz core clock, but it varies by panel; validate with `bench/display_bench.py` before raising it. See [SPI bandwidth](#spi-bandwidth). |
@@ -451,7 +454,7 @@ pip install pytest
 pytest
 ```
 
-The tests cover the position interpolator, the ISS API client, the region lookup, and whether the committed globe frames match `theme.toml`. They don't need the display attached.
+The tests cover the position interpolator, the ISS API client, the region lookup, the view switch, and whether the committed globe frames match `theme.toml`. They don't need the display attached.
 
 ---
 
