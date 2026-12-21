@@ -9,17 +9,23 @@ dependencies = [
     "requests>=2.32.0",
     "python-dotenv>=1.0.0",
     "numpy>=1.26.0",
-    "spidev>=3.6",
-    "rpi-lgpio>=0.6"
+    # Display and GPIO drivers exist only for the Pi. Leaving them out
+    # elsewhere lets a development machine install the package to render
+    # the globe, run the tests, or use --preview-only.
+    "spidev>=3.6; sys_platform == 'linux' and (platform_machine == 'aarch64' or platform_machine == 'armv7l' or platform_machine == 'armv6l')",
+    "rpi-lgpio>=0.6; sys_platform == 'linux' and (platform_machine == 'aarch64' or platform_machine == 'armv7l' or platform_machine == 'armv6l')",
 ]
 
 dynamic = ["readme"]
 
 [project.optional-dependencies]
-# Only for tools/render_globe.py on a development machine
+# Only for tools/render_globe.py and tools/build_regions.py on a development machine
 render = [
     "cartopy>=0.22.0",
     "matplotlib>=3.8.0",
+]
+dev = [
+    "pytest>=8.0",
 ]
 
 [project.scripts]

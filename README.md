@@ -485,7 +485,7 @@ iss-tracker/
 ### Running the tests
 
 ```bash
-pip install pytest
+pip install -e '.[dev]'
 pytest
 ```
 
