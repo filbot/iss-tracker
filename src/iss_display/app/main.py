@@ -129,15 +129,15 @@ class ISSOrbitInterpolator:
         # Thread health: monotonic timestamp of last loop iteration
         self._thread_heartbeat: float = 0.0
 
-    def start(self, *, quiet: bool = False, initial_fetch: bool = True):
-        """Start background API fetching.
+        # Set once the first fix arrives (see wait_for_first_fix)
+        self._first_fix_evt = threading.Event()
+
+    def start(self, *, quiet: bool = False):
+        """Start background API fetching. Returns at once: the first fetch
+        runs on the fetch thread, never on the caller's.
 
         quiet suppresses the INFO start log — used by restart_if_needed's
         decimated restarts so an extended outage doesn't flood the journal.
-        initial_fetch=False skips the synchronous first fetch: on the restart
-        path that fetch runs on the main-loop thread and can stall it for
-        ~20s against a black-holed network, flirting with the watchdog's
-        30s staleness threshold.
         """
         self._running = True
         self._thread_heartbeat = time.monotonic()
@@ -146,12 +146,19 @@ class ISSOrbitInterpolator:
             target=self._fetch_loop, args=(self._generation,), daemon=True
         )
         self._thread.start()
-        if initial_fetch:
-            self._do_fetch()
         logger.log(
             logging.DEBUG if quiet else logging.INFO,
             "ISS Interpolator started (API interval: %ss)", self.api_interval,
         )
+
+    def wait_for_first_fix(self, timeout: float) -> bool:
+        """Block until the first fix arrives or timeout passes.
+
+        Startup uses this as a short grace period, so a healthy network
+        never flashes NO LINK and a dead one delays the first frame by
+        only the timeout.
+        """
+        return self._first_fix_evt.wait(timeout)
 
     def stop(self):
         """Stop background fetching."""
@@ -211,7 +218,7 @@ class ISSOrbitInterpolator:
             self._thread.join(timeout=2.0)
         self._stop_evt.clear()
         self.client.reset_session()
-        self.start(quiet=not loud, initial_fetch=False)
+        self.start(quiet=not loud)
         return True
 
     def get_telemetry(self) -> Optional[ISSFix]:
@@ -289,6 +296,10 @@ class ISSOrbitInterpolator:
 
             self._consecutive_failures = 0
             self._thread_heartbeat = time.monotonic()
+            if not self._first_fix_evt.is_set():
+                self._first_fix_evt.set()
+                logger.info("First ISS position: Lat %.2f, Lon %.2f",
+                            fix.latitude, fix.longitude)
             logger.debug(f"API fetch #{self._api_calls}: Lat {fix.latitude:.2f}, Lon {fix.longitude:.2f}")
 
         except ISSFetchError as e:
@@ -319,9 +330,12 @@ class ISSOrbitInterpolator:
         def current() -> bool:
             return self._running and generation == self._generation
 
-        first = True
         while current():
             try:
+                # Fetch first, then wait: a (re)started thread tries at once
+                # instead of sitting out a full interval with no data.
+                self._thread_heartbeat = time.monotonic()
+                self._do_fetch()
                 self._thread_heartbeat = time.monotonic()
 
                 # Exponential backoff: 30s → 60s max. Clamp the exponent
@@ -337,17 +351,7 @@ class ISSOrbitInterpolator:
                 else:
                     backoff = self.api_interval
 
-                # First attempt after a (re)start happens quickly regardless of
-                # backoff — restarts come every ~30s during an outage, and a
-                # full backoff wait would mean the thread gets superseded
-                # before it ever tries (data would then never refresh).
-                if first:
-                    backoff = min(backoff, 5.0)
-                    first = False
-
                 self._stop_evt.wait(backoff)
-                if current():
-                    self._do_fetch()
             except Exception:
                 logger.exception("Unexpected error in fetch loop")
                 self._stop_evt.wait(5.0)
@@ -691,61 +695,62 @@ class DisplayRenderer(threading.Thread):
                 logger.error(f"Display re-init failed: {reinit_err}")
 
 
+# How long startup waits for the first ISS position before drawing without
+# one. Long enough for a healthy fetch, so a normal start never flashes
+# NO LINK; short enough that a dead network barely delays the first frame.
+_FIRST_FIX_GRACE_SEC = 3.0
+
+
 def run_loop(settings: Settings) -> None:
-    iss_client = ISSClient(settings)
-    astros_client = AstrosClient()
-    driver = LcdDisplay(settings)
-
-    interpolator = ISSOrbitInterpolator(iss_client, api_interval=30.0)
-    interpolator.start()
-
-    # Astros client runs its own refresh thread; start() does one
-    # synchronous fetch then spawns the background loop.
-    astros_client.start()
-
-    logger.info("Starting ISS Tracker Display Loop...")
-
     running = True
-    last_thread_check = time.monotonic()
-
-    renderer = DisplayRenderer(driver)
-    hud_composer = HudComposer(driver)
-
-    # Toggle switch: GPIO input, or preview mode fallback
-    preview_mode = settings.preview_only or not _HW_AVAILABLE
-    toggle = ViewToggle(settings.gpio_toggle, preview_mode, settings.toggle_invert)
 
     def signal_handler(sig, frame):
         nonlocal running
         logger.info("Shutdown signal received.")
         running = False
 
+    # Installed before the display is touched, so a stop at any point during
+    # startup still reaches the cleanup below and shuts the panel down.
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
+
+    driver = LcdDisplay(settings)
+    interpolator = ISSOrbitInterpolator(ISSClient(settings), api_interval=30.0)
+    astros_client = AstrosClient()
+    renderer = DisplayRenderer(driver)
+    hud_composer = HudComposer(driver)
+    watchdog: Optional[WatchdogPinger] = None
 
     # SIGUSR1 dumps current frame-time percentiles (no-op unless ISS_PERF_LOG=1).
     # Useful for live profiling: `kill -USR1 <pid>` after running a while.
     if hasattr(signal, "SIGUSR1"):
         signal.signal(signal.SIGUSR1, lambda *_: renderer.dump_perf_stats())
 
-    # Disable automatic GC to prevent unpredictable stop-the-world pauses
-    # that block ALL threads (including the render thread) via the GIL.
-    # With pre-allocated arrays, reference counting handles most cleanup.
-    gc.disable()
-    gc.collect()  # one clean sweep before starting
-    # Move everything alive after startup (modules, frame cache, fonts) into
-    # the permanent generation, so the periodic collect below only scans
-    # objects created since.
-    gc.freeze()
-    logger.info("Automatic GC disabled")
-    last_gc_time = time.monotonic()
-
     try:
-        telemetry = interpolator.get_telemetry()
-        if telemetry is not None:
-            logger.info(f"Initial ISS Position: Lat {telemetry.latitude:.2f}, Lon {telemetry.longitude:.2f}")
-        else:
+        # Both clients fetch on their own threads, so nothing here waits on
+        # the network beyond the short grace period below.
+        interpolator.start()
+        astros_client.start()
+
+        # Toggle switch: GPIO input, or preview mode fallback
+        preview_mode = settings.preview_only or not _HW_AVAILABLE
+        toggle = ViewToggle(settings.gpio_toggle, preview_mode, settings.toggle_invert)
+
+        # Disable automatic GC to prevent unpredictable stop-the-world pauses
+        # that block ALL threads (including the render thread) via the GIL.
+        # With pre-allocated arrays, reference counting handles most cleanup.
+        gc.disable()
+        gc.collect()  # one clean sweep before starting
+        # Move everything alive after startup (modules, frame cache, fonts) into
+        # the permanent generation, so the periodic collect below only scans
+        # objects created since.
+        gc.freeze()
+        logger.info("Automatic GC disabled")
+        last_gc_time = time.monotonic()
+
+        if not interpolator.wait_for_first_fix(_FIRST_FIX_GRACE_SEC):
             logger.warning("No ISS position yet; showing NO LINK until the first fetch succeeds")
+        telemetry = interpolator.get_telemetry()
         renderer.set_telemetry(telemetry)
         hud_composer.set_telemetry(telemetry)
 
@@ -766,6 +771,7 @@ def run_loop(settings: Settings) -> None:
             renderer.set_crew_data(crew_data)
             logger.info("Starting in CREW view")
 
+        logger.info("Starting ISS Tracker Display Loop...")
         hud_composer.start()
         renderer.start()
 
@@ -773,6 +779,7 @@ def run_loop(settings: Settings) -> None:
         # main loop and render thread are fresh — so a hung main loop or a
         # silently-dead renderer will let systemd time us out and restart.
         last_main_tick = time.monotonic()
+        last_thread_check = last_main_tick
 
         def _watchdog_status():
             now = time.monotonic()
@@ -839,15 +846,14 @@ def run_loop(settings: Settings) -> None:
         gc.enable()
         logger.info("Cleaning up...")
         sd_notify("STOPPING=1")
-        try:
+        if watchdog is not None:
             watchdog.stop()
-        except NameError:
-            pass  # never started (failed before line that assigns watchdog)
         renderer.dump_perf_stats()
         renderer.stop()
         hud_composer.stop()
-        renderer.join(timeout=2.0)
-        hud_composer.join(timeout=2.0)
+        for thread in (renderer, hud_composer):
+            if thread.is_alive():
+                thread.join(timeout=2.0)
         interpolator.stop()
         astros_client.stop()
         driver.close()

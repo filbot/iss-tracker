@@ -69,8 +69,7 @@ class AstrosClient:
         self._thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
-        """Do one synchronous fetch and start the background refresh thread."""
-        self._do_fetch()
+        """Start the background refresh thread, which fetches straight away."""
         self._thread = threading.Thread(
             target=self._fetch_loop, name="astros-fetch", daemon=True
         )
@@ -146,17 +145,17 @@ class AstrosClient:
     def _fetch_loop(self) -> None:
         """Background loop that refreshes the cache periodically."""
         while not self._stop.is_set():
+            try:
+                self._do_fetch()
+            except Exception:
+                # _do_fetch should already swallow errors, but guard the loop.
+                logger.exception("Unhandled error in astros fetch loop")
             with self._lock:
                 failures = self._consecutive_failures
             interval = _RETRY_AFTER_FAILURE if failures > 0 else _REFRESH_INTERVAL
             # wait() returns True if stopped, False on timeout — exit on stop
             if self._stop.wait(interval):
                 return
-            try:
-                self._do_fetch()
-            except Exception:
-                # _do_fetch should already swallow errors, but guard the loop.
-                logger.exception("Unhandled error in astros fetch loop")
 
 
 __all__ = ["AstrosClient", "AstrosData", "CrewMember"]

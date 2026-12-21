@@ -15,10 +15,10 @@ EnvironmentFile=%h/iss-tracker/.env
 # Watchdog: systemd kills and restarts service if no ping within this window
 WatchdogSec=60s
 
-# READY=1 is sent once the main loop is up. Loading the committed globe
-# frames takes about a second; the slow part is the first ISS and crew
-# fetches, which can take ~30s against a dead network before giving up.
-TimeoutStartSec=90s
+# READY=1 is sent once the main loop is up, a few seconds after launch:
+# display init, loading the committed globe frames, and at most a 3 s wait
+# for the first ISS position. Nothing at startup blocks on the network.
+TimeoutStartSec=30s
 
 # Restart policy: 5s -> 10s -> 20s -> 40s -> 60s (5 steps)
 Restart=always
