@@ -262,6 +262,25 @@ With a latching switch wired between **GPIO 17** and **GND**, opening the switch
 
 If your switch is already mounted and you'd rather the closed position showed the ISS Tracker, set `TOGGLE_INVERT=true` in `.env` and restart the app. That swaps the two positions.
 
+### Turning it off
+
+The display is meant to stay on, and it has no power button. Pulling the plug usually does no harm, but if the Pi happens to be writing to the SD card at that moment the card can be damaged. When you can, shut it down first:
+
+```bash
+sudo shutdown -h now
+```
+
+The screen goes dark straight away. Wait about 20 seconds, or until the green light on the Pi stops blinking, then unplug it. Plug it back in to start it again.
+
+To shut down without logging in, you can add a push button. Wire a momentary button (one that only connects while you hold it) between **GPIO 3** (pin 5) and **GND** (pin 6), then turn on the Pi's built-in shutdown button support and reboot:
+
+```bash
+echo 'dtoverlay=gpio-shutdown' | sudo tee -a /boot/firmware/config.txt
+sudo reboot
+```
+
+Pressing the button now shuts the Pi down safely. Pressing it again while the Pi is off but still plugged in starts it back up.
+
 ---
 
 ## Troubleshooting
