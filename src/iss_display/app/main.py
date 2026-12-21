@@ -589,6 +589,7 @@ class DisplayRenderer(threading.Thread):
     def run(self):
         lcd = self._lcd
         frame_period = lcd._rotation_period / lcd.num_frames
+        self.heartbeat = time.monotonic()  # constructed some seconds before start()
 
         while self._running:
             try:
@@ -815,18 +816,20 @@ def run_loop(settings: Settings) -> None:
 
             now_mono = time.monotonic()
 
+            # Render thread health, every tick: the renderer stops itself
+            # after repeated SPI failures, and the screen stays frozen until
+            # this exits for a systemd restart.
+            if not renderer.is_alive():
+                logger.critical("Render thread died, exiting for systemd restart")
+                sys.exit(1)
+            if now_mono - renderer.heartbeat > _RENDER_STALE_SEC:
+                logger.critical("Render thread stuck, exiting for systemd restart")
+                sys.exit(1)
+
             # Check fetch thread health every 30 seconds
             if now_mono - last_thread_check > 30.0:
                 last_thread_check = now_mono
                 interpolator.restart_if_needed()
-
-                # Check render thread health
-                if not renderer.is_alive():
-                    logger.critical("Render thread died, exiting for systemd restart")
-                    sys.exit(1)
-                if now_mono - renderer.heartbeat > _RENDER_STALE_SEC:
-                    logger.critical("Render thread stuck, exiting for systemd restart")
-                    sys.exit(1)
 
             # Periodic GC: collect cyclic references leaked by requests/SSL.
             # Measured: ~7k objects per 30-min interval. Auto-GC stays disabled
