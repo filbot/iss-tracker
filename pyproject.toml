@@ -31,6 +31,7 @@ dev = [
 
 [project.scripts]
 iss-display = "iss_display.app.main:main"
+iss-set-location = "iss_display.set_location:main"
 
 [tool.setuptools.dynamic]
 readme = { file = "README.md" }

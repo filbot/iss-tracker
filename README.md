@@ -184,7 +184,7 @@ The `source .venv/bin/activate` line turns on the app's private Python environme
 cp .env.example .env
 ```
 
-The defaults work as-is. The one setting worth adding is where you live, so the display can count down to the next pass over your home; see [Setting your home location](#setting-your-home-location). Everything else, such as pin numbers, is covered in [Configuration](#configuration).
+The defaults work as-is. The one setting worth adding is where you live, so the display can count down to the next pass over your home. One command sets it from a city, a zip code or coordinates, for example `iss-set-location "Portland, OR"`; see [Setting your home location](#setting-your-home-location). Everything else, such as pin numbers, is covered in [Configuration](#configuration).
 
 ### 6. Give your user access to the pins
 
@@ -268,14 +268,38 @@ The calculation needs the right time, and the Pi has no clock battery, so after 
 
 ### Setting your home location
 
-Tell the app where you are and the bottom-right corner counts down to the station's next pass over you. Add two lines to `.env`, then restart the app:
+Tell the app where you are and the bottom-right corner counts down to the station's next pass over you. With the venv active, run `iss-set-location` with a city and state, a zip or postal code, or a latitude and longitude:
 
 ```bash
-HOME_LAT=37.77
-HOME_LON=-122.42
+iss-set-location "Portland, OR"
 ```
 
-These are your latitude and longitude in decimal degrees. North and east are positive, south and west are negative, so the example is San Francisco. To find yours, right-click your location in Google Maps or OpenStreetMap and copy the two numbers shown. Two decimal places is plenty. The location is only used for this calculation on the Pi and is never sent anywhere.
+```bash
+iss-set-location 97201 --country us
+```
+
+```bash
+iss-set-location 45.52 -122.68
+```
+
+Keep the quotes around a place name. Run it with nothing after it and it asks where you are. The command saves the location in `.env` and prints what it chose, so you can check it found the right place. Then restart the app to use it:
+
+```bash
+systemctl --user restart iss-display
+```
+
+If more than one place matches, such as the many Springfields or a postal code used in several countries, it lists them and asks which you meant. Adding the state or `--country` followed by a two-letter country code narrows the list. `iss-set-location --show` prints the current location and `iss-set-location --clear` removes it.
+
+A place name or postal code is sent to [OpenStreetMap](https://nominatim.openstreetmap.org) to be looked up, and the result is rounded to about a kilometre. If you'd rather not send anything, give a latitude and longitude: those are saved as typed and nothing leaves the Pi. North and east are positive, south and west are negative, or use letters, as in `45.52N 122.68W`. To find yours, right-click your location in Google Maps or OpenStreetMap and copy the two numbers shown. Two decimal places is plenty.
+
+The command only edits two lines in `.env`, which you can also set by hand:
+
+```bash
+HOME_LAT=45.52
+HOME_LON=-122.68
+```
+
+The app itself never sends your location anywhere. It is only used for the pass calculation on the Pi.
 
 A pass starts when the station climbs 10° above your horizon, about the width of a fist held at arm's length, and ends when it drops back below. A pass lasts up to seven minutes. Passes come a few at a time, about 90 minutes apart, and then there can be a wait of 15 hours or more before the next run. While one is under way the countdown reads `IN VIEW`, and on the globe the marker is close to your part of the world.
 
@@ -327,6 +351,12 @@ Your copy is out of date. Older versions also installed the mapping libraries Ca
 **`iss-display: command not found`**
 The venv isn't active in this terminal. Run `cd ~/iss-tracker && source .venv/bin/activate`, then try again. If it still isn't found, `pip install -e .` probably didn't finish; run it again and check the end of its output.
 
+**`iss-set-location: command not found`**
+Activate the venv as above. If the app was installed before this command existed, run `pip install -e .` once more to create it.
+
+**`iss-set-location` says the place lookup failed**
+It couldn't reach OpenStreetMap, which looks up place names and postal codes. Check the Pi's connection and try again, or give a latitude and longitude, which needs no lookup: `iss-set-location 45.52 -122.68`.
+
 **`iss-tracker: command not found`**
 The program is called `iss-display`. `iss-tracker` is only the folder name.
 
@@ -367,7 +397,7 @@ Check the log: `journalctl --user -u iss-display -f`. If the display can't be in
 |----------|---------|-------------|
 | `ISS_TLE_URL` | `https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE` | Where the ISS orbit data is downloaded from. It can return plain two-line elements or JSON with `line1` and `line2` fields. |
 | `ISS_STATE_DIR` | `var` | Where the downloaded orbit data is kept between restarts |
-| `HOME_LAT` | *(unset)* | Your latitude in decimal degrees, north positive. Set it together with `HOME_LON` to get the NEXT PASS countdown. |
+| `HOME_LAT` | *(unset)* | Your latitude in decimal degrees, north positive. Set it together with `HOME_LON` to get the NEXT PASS countdown. `iss-set-location` writes both for you. |
 | `HOME_LON` | *(unset)* | Your longitude in decimal degrees, east positive |
 | `GPIO_DC` | `22` | LCD data/command pin |
 | `GPIO_RST` | `27` | LCD reset pin |
@@ -415,6 +445,7 @@ The app uses free, public sources. No registration or API key is needed.
 | [CelesTrak](https://celestrak.org) | ISS orbit data | Every 2 hours |
 | [Where the ISS at?](https://wheretheiss.at) | ISS orbit data, if CelesTrak can't be reached | Only as a fallback |
 | [International Space Station APIs](https://github.com/corquaid/international-space-station-APIs) | People in Space | Every 5 minutes |
+| [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org) | Finding a place name or postal code for `iss-set-location` | Only when you run that command with one |
 
 If a download fails, the app retries after 30 seconds and then at growing intervals, up to 15 minutes apart, while it carries on with the orbit data it has.
 
@@ -529,6 +560,7 @@ iss-tracker/
 │   ├── data/astros_client.py           # People in Space API client
 │   ├── data/geography.py               # Looks up the region under a coordinate
 │   ├── config.py                       # Settings from environment variables
+│   ├── set_location.py                 # iss-set-location: writes your home location to .env
 │   ├── systemd.py                      # sd_notify (ready, watchdog, stopping), clock sync check
 │   └── theme.py                        # Theme TOML loader, cascade resolution
 ├── tests/                              # pytest unit tests
@@ -547,7 +579,7 @@ pip install -e '.[dev]'
 pytest
 ```
 
-The tests cover the orbit calculation (against positions from an independent service), pass prediction, downloading and caching the orbital elements, the clock check, the region lookup, the view switch, both views' rendering, the theme loader, and whether the committed globe frames match `theme.toml`. They don't need the display or a network connection.
+The tests cover the orbit calculation (against positions from an independent service), pass prediction, downloading and caching the orbital elements, the clock check, the region lookup, the view switch, both views' rendering, the theme loader, the `iss-set-location` command, and whether the committed globe frames match `theme.toml`. They don't need the display or a network connection.
 
 ---
 
