@@ -285,6 +285,9 @@ The SPI buffer is probably still at the 4 KB default. Redo [step 3](#3-increase-
 **Globe rotation is slow or jittery**
 Almost always the power supply or heat. Run `vcgencmd get_throttled`. Anything other than `throttled=0x0` means the Pi has slowed itself down: bit 0 or 16 set (like `0x50005`) means it's short on power, so use the official 5.1 V supply with a short, thick cable. Bit 1 or 17 set (like `0x20002`) usually means it's running too hot, so add a heatsink or fan. See [Power supply](#power-supply) for more.
 
+**OVER shows NO LINK**
+The app hasn't received an ISS position for 10 minutes, or since it started. It clears by itself once a position arrives. To check that the Pi can reach the position API, run `curl https://api.wheretheiss.at/v1/satellites/25544`, which should print a line starting with `{"name":"iss"`. If it does and NO LINK stays, your copy is probably out of date, because older versions gave up on slow responses too quickly. [Update to the latest version](#updating-to-the-latest-version). If the command fails or hangs, the Pi has lost its connection. Check your Wi-Fi, then run [step 9](#9-optional-automatic-wi-fi-recovery) so the Pi recovers from dropouts without being unplugged. A weak power supply can also knock Wi-Fi out, so run `vcgencmd get_throttled` and see [Power supply](#power-supply) if it shows anything other than `throttled=0x0`.
+
 **Permission denied on SPI or GPIO**
 Redo [step 6](#6-give-your-user-access-to-the-pins), then log out and back in.
 
