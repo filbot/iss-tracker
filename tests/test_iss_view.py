@@ -16,7 +16,7 @@ from iss_display.theme import THEME
 
 def fix(lat, lon, age=5.0, alt=420.0, vel=27600.0):
     return ISSFix(latitude=lat, longitude=lon, altitude_km=alt,
-                  velocity_kmh=vel, timestamp=0.0, data_age_sec=age)
+                  velocity_kmh=vel, data_age_sec=age)
 
 
 @pytest.fixture
@@ -93,7 +93,7 @@ def test_partial_updates_match_a_full_redraw(view):
         # is drawn outside the globe's bounding box, then drop the fix.
         telemetry = fix(20.0, central_lon(lcd, frame) + frame * 4.0) if frame < 35 else None
         if frame == 20:
-            lcd.apply_hud_bytes(*lcd.render_hud_bytes(fix(-33.0, 151.0, age=700.0)))
+            lcd.apply_hud_bytes(*lcd.render_hud_bytes(fix(-33.0, 151.0, age=30 * 3600.0)))
         lcd.update_with_telemetry(telemetry)
     partial = bytes(lcd._frame_buf)
 
@@ -150,12 +150,16 @@ def hud_key(lcd, telemetry):
 
 def test_hud_values(lcd):
     assert hud_key(lcd, fix(-22.56, -43.13, age=38.0)) == "22.56°S|043.13°W|420|27,600|38s|0"
-    assert hud_key(lcd, fix(51.6, 179.99, age=700.0)) == "51.60°N|179.99°E|420|27,600|11m|1"
+    assert hud_key(lcd, fix(51.6, 179.99, age=5400.0)) == "51.60°N|179.99°E|420|27,600|1h|0"
 
 
-def test_hud_shows_dashes_for_missing_readings(lcd):
+def test_hud_flags_elements_not_refreshed_for_a_day(lcd):
+    assert hud_key(lcd, fix(0.0, 0.0, age=23 * 3600.0)).endswith("|23h|0")
+    assert hud_key(lcd, fix(0.0, 0.0, age=25 * 3600.0)).endswith("|25h|1")
+
+
+def test_hud_shows_dashes_without_a_position(lcd):
     assert hud_key(lcd, None) == "--|--|--|--|--|1"
-    assert hud_key(lcd, fix(0.0, 0.0, alt=None, vel=None)) == "00.00°N|000.00°E|--|--|5s|0"
 
 
 def test_hud_bars_are_the_right_size(lcd):
@@ -166,7 +170,7 @@ def test_hud_bars_are_the_right_size(lcd):
 
 def test_stale_fix_shows_no_link_instead_of_a_region(lcd):
     fresh = lcd.render_hud_bytes(fix(10.0, 20.0, age=5.0))[0]
-    stale = lcd.render_hud_bytes(fix(10.0, 20.0, age=5.0 + 3600.0))[0]
+    stale = lcd.render_hud_bytes(fix(10.0, 20.0, age=5.0 + 30 * 3600.0))[0]
     assert fresh != stale
 
 

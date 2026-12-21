@@ -9,6 +9,7 @@ dependencies = [
     "requests>=2.32.0",
     "python-dotenv>=1.0.0",
     "numpy>=1.26.0",
+    "sgp4>=2.23",
     # Display and GPIO drivers exist only for the Pi. Leaving them out
     # elsewhere lets a development machine install the package to render
     # the globe, run the tests, or use --preview-only.
@@ -49,4 +50,4 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]

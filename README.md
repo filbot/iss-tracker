@@ -9,7 +9,8 @@ A Raspberry Pi display that tracks the International Space Station in real time.
 ## Features
 
 - A spinning 3D globe with a marker that follows the ISS
-- Live latitude, longitude, altitude, speed, the region below, and how fresh the data is
+- Live latitude, longitude, altitude, speed, and the continent, ocean, or sea below
+- The position is calculated on the Pi itself, so it keeps tracking through internet outages
 - A People in Space view listing every astronaut in orbit and their spacecraft
 - An optional toggle switch to flip between the two views
 - Runs 24/7: starts on boot and restarts itself if anything goes wrong
@@ -175,7 +176,7 @@ The `source .venv/bin/activate` line turns on the app's private Python environme
 cp .env.example .env
 ```
 
-The defaults work as-is. You only need to edit `.env` to change pin numbers or add an optional N2YO API key (see [Configuration](#configuration)).
+The defaults work as-is. You only need to edit `.env` to change pin numbers or other settings (see [Configuration](#configuration)).
 
 ### 6. Give your user access to the pins
 
@@ -248,9 +249,13 @@ The default view is a rotating globe with a glowing marker at the ISS position. 
 | **OVER** | The continent, ocean, or sea below the ISS |
 | **ALT** | Altitude in km |
 | **VEL** | Speed in km/h |
-| **LAST** | Time since the last position update, like `38s`, `12m`, or `47h` |
+| **LAST** | Time since the orbit data was last refreshed, like `38s`, `12m`, or `5h` |
 
-The app fetches a new position every 30 seconds and moves the marker smoothly in between. If the internet connection drops, it keeps estimating the position for up to 5 minutes, then holds the marker in place. After 10 minutes without data, **OVER** changes to an amber **NO LINK** warning. If the app starts without internet, the globe turns with no marker, the readings show `--`, and **OVER** shows **NO LINK** until the first position arrives.
+The app doesn't ask the internet where the ISS is. Every two hours it downloads the station's orbit data, a few lines of numbers describing its path, and from those and the Pi's clock it calculates the position itself, many times a second. **LAST** therefore counts up to about `2h` and starts again, which is normal.
+
+If the internet connection drops, the marker keeps tracking from the orbit data it already has, which is saved on the SD card and survives restarts. After a full day without a refresh, **OVER** changes to an amber **NO LINK** warning: the position is still a good estimate, but it slowly drifts from the truth, by up to a couple of degrees a day if the station has fired its engines since.
+
+The calculation needs the right time, and the Pi has no clock battery, so after a power cut it relies on the internet to set its clock. Until it has both the orbit data and the right time, the globe turns with no marker, the readings show `--`, and **OVER** shows **NO LINK**. With a working connection that takes a few seconds after boot.
 
 ### People in Space view
 
@@ -309,7 +314,10 @@ The SPI buffer is probably still at the 4 KB default. Redo [step 3](#3-increase-
 Almost always the power supply or heat. Run `vcgencmd get_throttled`. Anything other than `throttled=0x0` means the Pi has slowed itself down: bit 0 or 16 set (like `0x50005`) means it's short on power, so use the official 5.1 V supply with a short, thick cable. Bit 1 or 17 set (like `0x20002`) usually means it's running too hot, so add a heatsink or fan. See [Power supply](#power-supply) for more.
 
 **OVER shows NO LINK**
-The app hasn't received an ISS position for 10 minutes, or since it started. It clears by itself once a position arrives. To check that the Pi can reach the position API, run `curl https://api.wheretheiss.at/v1/satellites/25544`, which should print a line starting with `{"name":"iss"`. If it does and NO LINK stays, your copy is probably out of date, because older versions gave up on slow responses too quickly. [Update to the latest version](#updating-to-the-latest-version). If the command fails or hangs, the Pi has lost its connection. Check your Wi-Fi, then run [step 9](#9-optional-automatic-wi-fi-recovery) so the Pi recovers from dropouts without being unplugged. A weak power supply can also knock Wi-Fi out, so run `vcgencmd get_throttled` and see [Power supply](#power-supply) if it shows anything other than `throttled=0x0`.
+Either the app hasn't been able to refresh the orbit data for a day, or it has just started and is still waiting for the orbit data or for the Pi's clock to be set. It clears by itself once the Pi is back online. To check the connection, run `curl 'https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE'`, which should print three lines starting with `ISS (ZARYA)`. To check the clock, run `timedatectl`, which should say `System clock synchronized: yes`. If both are fine and NO LINK stays, look for the reason in the log with `journalctl --user -u iss-display -n 50`. If the `curl` command fails or hangs, the Pi has lost its connection. Check your Wi-Fi, then run [step 9](#9-optional-automatic-wi-fi-recovery) so the Pi recovers from dropouts without being unplugged. A weak power supply can also knock Wi-Fi out, so run `vcgencmd get_throttled` and see [Power supply](#power-supply) if it shows anything other than `throttled=0x0`.
+
+**App exits with `No module named 'sgp4'`**
+You updated with `git pull` but didn't reinstall. Run `cd ~/iss-tracker && source .venv/bin/activate && pip install -e .`, then start the app again.
 
 **Permission denied on SPI or GPIO**
 Redo [step 6](#6-give-your-user-access-to-the-pins), then log out and back in.
@@ -331,8 +339,8 @@ Check the log: `journalctl --user -u iss-display -f`. If the display can't be in
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `ISS_API_URL` | `https://api.wheretheiss.at/v1/satellites/25544` | Primary ISS API |
-| `N2YO_API_KEY` | *(empty)* | Optional N2YO fallback key ([get one free](https://www.n2yo.com/api/)) |
+| `ISS_TLE_URL` | `https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE` | Where the ISS orbit data is downloaded from. It can return plain two-line elements or JSON with `line1` and `line2` fields. |
+| `ISS_STATE_DIR` | `var` | Where the downloaded orbit data is kept between restarts |
 | `GPIO_DC` | `22` | LCD data/command pin |
 | `GPIO_RST` | `27` | LCD reset pin |
 | `GPIO_BL` | `18` | LCD backlight pin |
@@ -345,6 +353,8 @@ Check the log: `journalctl --user -u iss-display -f`. If the display can't be in
 | `ISS_PREVIEW_DIR` | `var/previews` | Where preview PNGs go |
 | `ISS_LOG_LEVEL` | `INFO` | Log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `ISS_PERF_LOG` | *(off)* | Set to `1` to record frame render times. Send the process `SIGUSR1` (`kill -USR1 <pid>`) to log p50/p95/p99/max. |
+
+`ISS_API_URL` and `N2YO_API_KEY` from earlier versions are no longer used. You can delete them from `.env`, or leave them; they're ignored.
 
 ### Look and feel (`theme.toml`)
 
@@ -368,19 +378,29 @@ The globe is rendered ahead of time, so after changing any `[globe]` setting you
 
 ### Data sources
 
-The app uses free, public APIs. No registration is needed for the default setup.
+The app uses free, public sources. No registration or API key is needed.
 
-| API | Purpose | Key required |
-|-----|---------|:------------:|
-| [Where the ISS at?](https://wheretheiss.at) | ISS position (primary) | No |
-| [N2YO](https://www.n2yo.com/api/) | ISS position (fallback) | Yes (free) |
-| [International Space Station APIs](https://github.com/corquaid/international-space-station-APIs) | People in Space | No |
+| Source | Purpose | How often |
+|--------|---------|-----------|
+| [CelesTrak](https://celestrak.org) | ISS orbit data | Every 2 hours |
+| [Where the ISS at?](https://wheretheiss.at) | ISS orbit data, if CelesTrak can't be reached | Only as a fallback |
+| [International Space Station APIs](https://github.com/corquaid/international-space-station-APIs) | People in Space | Every 5 minutes |
 
-If the primary API fails and you've added an N2YO key to `.env`, the app tries N2YO next. N2YO doesn't report speed, so VEL shows `--` while it's in use.
+If a download fails, the app retries after 30 seconds and then at growing intervals, up to 15 minutes apart, while it carries on with the orbit data it has.
 
 ---
 
 ## Technical notes
+
+### How the position is calculated
+
+The orbit data is a two-line element set (TLE): the standard, published description of a satellite's orbit at one moment. The app runs SGP4 on it, the model TLEs are made for, using the [sgp4](https://pypi.org/project/sgp4/) library. That gives the station's position and speed in space at any time, which the app turns into latitude, longitude, and altitude above the WGS84 ellipsoid. The position services do the same calculation on their servers; the tests check the app's results against one of them to within 0.001°.
+
+One calculation takes about 50 microseconds on a Pi 3, so the position is always current and there is nothing to interpolate. A fresh element set is accurate to a kilometre or so. The error grows by a few kilometres a day, and faster after a reboost, when the station raises its orbit and the old elements no longer describe it. That's why the app refreshes every two hours and flags data older than a day.
+
+The elements are saved to `var/iss_elements.json` after each download, so a restart doesn't need the network, and a restart within two hours of the last download doesn't make another one.
+
+A position is only shown once the clock can be trusted: either systemd reports the clock synchronised, or the clock agrees to within 15 seconds with the server the elements came from. A Pi that has just booted without internet still shows the time of its last shutdown, and a clock three hours out would put the marker two orbits from the truth.
 
 ### Power supply
 
@@ -436,7 +456,7 @@ The app uses about 80 MB. Memory is capped at 450 MB, but systemd only enforces 
 
 ### System resilience
 
-The app keeps running through network outages, showing the last known position with the amber **NO LINK** flag. Some failures can only be fixed below the application, though. In August 2026 the Pi's `brcmfmac` Wi-Fi driver hung at the kernel level, leaving NetworkManager and wpa_supplicant in unkillable D-state for 47 hours until a manual power cycle. `deploy/install-system.sh` (setup step 9) installs three system-level safeguards against that class of failure:
+The app keeps tracking through network outages from the orbit data it already has, and raises the amber **NO LINK** flag after a day without a refresh. Some failures can only be fixed below the application, though. In August 2026 the Pi's `brcmfmac` Wi-Fi driver hung at the kernel level, leaving NetworkManager and wpa_supplicant in unkillable D-state for 47 hours until a manual power cycle. `deploy/install-system.sh` (setup step 9) installs three system-level safeguards against that class of failure:
 
 - **Connectivity watchdog** (`net-watchdog.timer`, every 2 minutes). On an outage it escalates through recovery stages: restart NetworkManager, then cycle the Wi-Fi radio (after 10 minutes), reload the `brcmfmac` driver (after 20 minutes), and finally force a reboot (after 45 minutes, at most once every 2 hours). Every action runs in a detached transient unit so a hung stage can't wedge the watchdog itself. If the gateway is reachable but DNS is dead (an upstream or ISP outage a reboot can't fix), escalation stops after the NetworkManager restart.
 - **Hardware watchdog.** Raspberry Pi OS already arms the BCM2835 runtime watchdog (1 minute). The drop-in adds `RebootWatchdogSec=2min` so even a reboot wedged on hung kernel tasks completes via hardware reset.
@@ -471,15 +491,18 @@ iss-tracker/
 │   ├── assets/regions.npz              # Region grid behind the OVER label
 │   ├── display/lcd_driver.py           # ST7796S SPI driver, rendering engine
 │   ├── display/globe_frames.py         # Loads and checks the globe frames
-│   ├── data/iss_client.py              # ISS position API client with fallbacks
+│   ├── data/orbit.py                   # ISS position from orbital elements (SGP4)
+│   ├── data/iss_client.py              # Downloads the orbital elements, with a fallback
+│   ├── data/iss_tracker.py             # Keeps the elements fresh, guards the clock
 │   ├── data/astros_client.py           # People in Space API client
 │   ├── data/geography.py               # Looks up the region under a coordinate
 │   ├── config.py                       # Settings from environment variables
-│   ├── systemd.py                      # sd_notify (ready, watchdog, stopping)
+│   ├── systemd.py                      # sd_notify (ready, watchdog, stopping), clock sync check
 │   └── theme.py                        # Theme TOML loader, cascade resolution
 ├── tests/                              # pytest unit tests
 ├── tools/render_globe.py               # Renders the globe frames with Cartopy
 ├── tools/build_regions.py              # Builds the region grid with Cartopy
+├── var/iss_elements.json               # Last downloaded orbital elements
 ├── var/previews/                       # Preview PNGs (--preview-only mode)
 ├── start.sh                            # Manual start script
 └── stop.sh                             # Manual stop script
@@ -492,7 +515,7 @@ pip install -e '.[dev]'
 pytest
 ```
 
-The tests cover the position interpolator and its fetch loop, the ISS API client, the region lookup, the view switch, both views' rendering, the theme loader, and whether the committed globe frames match `theme.toml`. They don't need the display attached.
+The tests cover the orbit calculation (against positions from an independent service), downloading and caching the orbital elements, the clock check, the region lookup, the view switch, both views' rendering, the theme loader, and whether the committed globe frames match `theme.toml`. They don't need the display or a network connection.
 
 ---
 

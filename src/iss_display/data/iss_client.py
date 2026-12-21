@@ -1,25 +1,23 @@
-"""Minimal ISS telemetry client."""
+"""Downloads the ISS's orbital elements."""
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from typing import Optional
 
 import requests
 
 from iss_display.config import Settings
+from iss_display.data.orbit import Orbit, OrbitError
 
 logger = logging.getLogger(__name__)
 
-# The only fallback after the primary is N2YO, added in _build_api_list()
-# when a key is configured. open-notify.org is not used: it is HTTP-only,
-# returns no altitude or velocity, and has been unreliably reachable since
-# early 2026.
-
-# N2YO ISS position endpoint.  Observer coords 0/0/0 are ignored when only
-# the satellite geocoords (satlatitude/satlongitude/sataltitude) are consumed.
-_N2YO_URL = "https://api.n2yo.com/rest/v1/satellite/positions/25544/0/0/0/1/?apiKey={key}"
+# Tried after the configured source. A different operator on a different
+# network, so one outage rarely takes out both.
+_FALLBACK_URL = "https://api.wheretheiss.at/v1/satellites/25544/tles"
 
 # Per-request timeouts: (connect_timeout, read_timeout) in seconds.
 # The connect timeout must tolerate a degraded path: a PMTU black hole
@@ -30,24 +28,30 @@ _TIMEOUT = (20, 10)
 
 
 class ISSFetchError(Exception):
-    """Raised when all APIs in the chain have failed."""
+    """Raised when every source has failed."""
 
 
 @dataclass
 class ISSFix:
     latitude: float
     longitude: float
-    altitude_km: Optional[float]
-    velocity_kmh: Optional[float]
-    timestamp: float
-    data_age_sec: float = 0.0              # Seconds since last successful API fetch
+    altitude_km: float
+    velocity_kmh: float
+    data_age_sec: float = 0.0   # Seconds since the orbital elements were last refreshed
+
+
+@dataclass(frozen=True)
+class FetchedElements:
+    orbit: Orbit
+    source: str                    # host the elements came from
+    server_time: Optional[float]   # the server's clock (HTTP Date header), Unix time
 
 
 class ISSClient:
-    """Fetches the latest ISS position from a single API call."""
+    """Fetches the current ISS element set, trying each source in turn."""
 
     def __init__(self, settings: Settings) -> None:
-        self._settings = settings
+        self._urls = list(dict.fromkeys([settings.iss_tle_url, _FALLBACK_URL]))
         self._session = requests.Session()
 
     def reset_session(self) -> None:
@@ -59,88 +63,46 @@ class ISSClient:
         self._session = requests.Session()
         logger.debug("HTTP session recycled")
 
-    def _build_api_list(self) -> list[str]:
-        """Return the ordered list of URLs to try, including optional N2YO."""
-        urls = [self._settings.iss_api_url]
-        if self._settings.n2yo_api_key:
-            urls.append(_N2YO_URL.format(key=self._settings.n2yo_api_key))
-        return urls
-
-    def get_fix(self) -> ISSFix:
-        """Try each API in sequence and return the first successful result.
-
-        Raises ISSFetchError if all APIs fail, allowing the caller to handle
-        backoff and caching decisions.
-        """
+    def get_elements(self) -> FetchedElements:
+        """Return the first valid element set, or raise ISSFetchError."""
         errors: list[str] = []
-
-        for api_url in self._build_api_list():
+        for url in self._urls:
+            host = url.split("/")[2] if "//" in url else url
             try:
-                response = self._session.get(api_url, timeout=_TIMEOUT)
+                response = self._session.get(url, timeout=_TIMEOUT)
                 response.raise_for_status()
-                return self._parse_response(response.json())
+                orbit = self._parse(response.text)
+                return FetchedElements(orbit, host, _server_time(response))
             except Exception as e:
-                # requests repeats the URL in its error text, so scrub the
-                # N2YO key from both before anything reaches the journal.
-                error = self._redact(f"{api_url}: {e}")
-                logger.debug("API failed: %s", error)
-                errors.append(error)
-
+                logger.debug("Element source failed: %s: %s", host, e)
+                errors.append(f"{host}: {e}")
         raise ISSFetchError("; ".join(errors))
 
-    def _redact(self, text: str) -> str:
-        key = self._settings.n2yo_api_key
-        return text.replace(key, "***") if key else text
-
-    def _parse_response(self, data: dict) -> ISSFix:
-        if not isinstance(data, dict):
-            raise ISSFetchError(f"expected JSON object, got {type(data).__name__}")
-
-        try:
-            # N2YO: {"positions": [{"satlatitude": ..., "satlongitude": ..., ...}]}
-            if "positions" in data:
-                positions = data["positions"]
-                if not isinstance(positions, list) or not positions:
-                    raise ISSFetchError("N2YO response: 'positions' is empty or not a list")
-                pos = positions[0]
-                return ISSFix(
-                    latitude=float(pos["satlatitude"]),
-                    longitude=float(pos["satlongitude"]),
-                    altitude_km=_coerce_optional(pos.get("sataltitude")),
-                    velocity_kmh=None,  # N2YO does not provide velocity
-                    timestamp=float(pos.get("timestamp", 0.0)),
-                )
-
-            # open-notify.org legacy format (kept for any custom ISS_API_URL that uses it)
-            if "iss_position" in data:
-                iss_pos = data["iss_position"]
-                return ISSFix(
-                    latitude=float(iss_pos["latitude"]),
-                    longitude=float(iss_pos["longitude"]),
-                    altitude_km=None,
-                    velocity_kmh=None,
-                    timestamp=float(data.get("timestamp", 0.0)),
-                )
-
-            # wheretheiss.at: {"latitude": ..., "longitude": ..., "altitude": ..., "velocity": ..., "timestamp": ...}
-            return ISSFix(
-                latitude=float(data["latitude"]),
-                longitude=float(data["longitude"]),
-                altitude_km=_coerce_optional(data.get("altitude")),
-                velocity_kmh=_coerce_optional(data.get("velocity")),
-                timestamp=float(data.get("timestamp", 0.0)),
-            )
-        except (KeyError, TypeError, ValueError) as e:
-            raise ISSFetchError(f"malformed response: {e}") from e
+    @staticmethod
+    def _parse(body: str) -> Orbit:
+        """Read an element set from plain TLE text (with or without a name
+        line) or from JSON with line1/line2 fields."""
+        body = body.strip()
+        if body.startswith("{"):
+            try:
+                data = json.loads(body)
+                line1, line2 = str(data["line1"]), str(data["line2"])
+            except (ValueError, KeyError, TypeError) as e:
+                raise OrbitError(f"no element set in JSON response: {e}") from e
+        else:
+            lines = [ln.strip() for ln in body.splitlines()]
+            line1 = next((ln for ln in lines if ln.startswith("1 ")), "")
+            line2 = next((ln for ln in lines if ln.startswith("2 ")), "")
+            if not (line1 and line2):
+                raise OrbitError(f"no element set in response: {body[:60]!r}")
+        return Orbit(line1, line2)
 
 
-def _coerce_optional(value: Optional[float]) -> Optional[float]:
-    if value is None:
-        return None
+def _server_time(response) -> Optional[float]:
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        return parsedate_to_datetime(response.headers["Date"]).timestamp()
+    except (KeyError, TypeError, ValueError):
         return None
 
 
-__all__ = ["ISSClient", "ISSFetchError", "ISSFix"]
+__all__ = ["FetchedElements", "ISSClient", "ISSFetchError", "ISSFix"]

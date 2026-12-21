@@ -24,8 +24,8 @@ def _as_bool(value: str, *, default: bool = False) -> bool:
 
 @dataclass(frozen=True)
 class Settings:
-    iss_api_url: str
-    n2yo_api_key: str
+    iss_tle_url: str
+    state_dir: Path
     display_width: int
     display_height: int
     preview_dir: Path
@@ -44,10 +44,15 @@ class Settings:
     def load(cls) -> "Settings":
         preview_dir = Path(os.getenv("ISS_PREVIEW_DIR", "var/previews")).resolve()
         preview_dir.mkdir(parents=True, exist_ok=True)
+        state_dir = Path(os.getenv("ISS_STATE_DIR", "var")).resolve()
+        state_dir.mkdir(parents=True, exist_ok=True)
 
         return cls(
-            iss_api_url=os.getenv("ISS_API_URL", "https://api.wheretheiss.at/v1/satellites/25544"),
-            n2yo_api_key=os.getenv("N2YO_API_KEY", ""),
+            iss_tle_url=os.getenv(
+                "ISS_TLE_URL",
+                "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE",
+            ),
+            state_dir=state_dir,
             display_width=int(os.getenv("DISPLAY_WIDTH", "320")),
             display_height=int(os.getenv("DISPLAY_HEIGHT", "480")),
             preview_dir=preview_dir,

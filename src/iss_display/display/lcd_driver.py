@@ -51,9 +51,11 @@ _FRAME_RESYNC_THRESHOLD = 4
 # new file forever.
 _MAX_PREVIEW_FILES = 100
 
-# Telemetry older than this is flagged on the HUD: the OVER cell switches to
-# an amber NO LINK indicator and the LAST readout goes humanized (12m / 47h).
-_STALE_DATA_SEC = 600.0
+# Orbital elements not refreshed for this long are flagged on the HUD: the
+# OVER cell switches to an amber NO LINK indicator. A day-old set is still
+# good to a few kilometres; past that, a station reboost the elements don't
+# know about can put the prediction degrees out.
+_STALE_DATA_SEC = 24 * 3600.0
 
 # Crew data older than this is flagged in the People in Space footer. The
 # feed is refreshed every 5 minutes, so this is three missed refreshes.
@@ -679,7 +681,7 @@ class LcdDisplay:
         it composes into shared per-bar buffers. The returned bytes are
         copies and safe to hand across threads.
 
-        telemetry is None before the first successful fetch: every value
+        telemetry is None until there is a position to show: every value
         shows "--" and OVER shows NO LINK.
 
         Returns (top_bytes, bottom_bytes, cache_key).
@@ -695,10 +697,8 @@ class LcdDisplay:
             lon_dir = "E" if lon >= 0 else "W"
             lat_val = f"{abs(lat):05.2f}\u00b0{lat_dir}"
             lon_val = f"{abs(lon):06.2f}\u00b0{lon_dir}"
-            # Some sources (N2YO) omit altitude or velocity: show "--" rather
-            # than a typical value dressed up as a measurement.
-            alt_val = f"{telemetry.altitude_km:,.0f}" if telemetry.altitude_km else "--"
-            vel_val = f"{telemetry.velocity_kmh:,.0f}" if telemetry.velocity_kmh else "--"
+            alt_val = f"{telemetry.altitude_km:,.0f}"
+            vel_val = f"{telemetry.velocity_kmh:,.0f}"
             age_val = _format_age(int(telemetry.data_age_sec))
             stale = telemetry.data_age_sec >= _STALE_DATA_SEC
 
@@ -726,9 +726,9 @@ class LcdDisplay:
         self._blit_text(top, lon_x, label_y, "LON", lon_el.label.atlas)
         self._blit_text(top, lon_x, value_y, lon_val, lon_el.value.atlas)
 
-        # Region indicator (right-aligned). During a prolonged outage the
-        # position is a stale hold, so the region is unknown — flag NO LINK
-        # in amber (Boeing caution color, shared with the LAST readout).
+        # Region indicator (right-aligned). With elements too old to trust
+        # the position is a rough prediction, so the region is shown as
+        # NO LINK in amber (Boeing caution color, shared with the LAST readout).
         over_el = self._resolved["over"]
         if stale:
             region = "NO LINK"

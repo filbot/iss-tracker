@@ -16,7 +16,8 @@ import threading
 
 from iss_display.config import Settings
 from iss_display.display.lcd_driver import LcdDisplay
-from iss_display.data.iss_client import ISSClient, ISSFetchError, ISSFix
+from iss_display.data.iss_client import ISSClient, ISSFix
+from iss_display.data.iss_tracker import ISSTracker
 from iss_display.data.astros_client import AstrosClient
 from iss_display.systemd import sd_notify
 
@@ -27,36 +28,6 @@ except ImportError:
     _HW_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
-
-# ISS orbital constants
-ISS_ORBITAL_PERIOD_SEC = 92.68 * 60  # ~92.68 minutes per orbit
-
-# API backoff limits
-_BACKOFF_BASE = 30.0
-_BACKOFF_MAX = 60.0
-
-# Error recovery thresholds
-_REINIT_AFTER_ERRORS = 5
-_EXIT_AFTER_ERRORS = 20
-
-# Fetch thread health: consider it wedged after 2 minutes without a loop
-# heartbeat. A healthy loop beats before and after every fetch, and neither
-# a fetch nor a backoff wait lasts longer than about a minute.
-_THREAD_STALE_SEC = 120.0
-
-# Position extrapolation cap: never dead-reckon further than this past the
-# last real fix. Beyond it the marker holds at the last extrapolated point
-# instead of drifting (unbounded lat drift pins the marker to a pole within
-# hours of a network outage — seen in the Aug 2026 brcmfmac incident).
-_MAX_EXTRAPOLATION_SEC = 300.0
-
-# Only estimate velocity from two fixes at most this far apart (covers the
-# 60s max backoff plus slow fetches). Over a longer gap the ISS has moved
-# far enough that the longitude delta wraps and the latitude rate is
-# meaningless, so the estimate resets to the nominal ground-track rate.
-_MAX_VELOCITY_DT_SEC = 90.0
-
-_NOMINAL_LON_VELOCITY = 360.0 / ISS_ORBITAL_PERIOD_SEC  # deg/s
 
 # Render thread: consider stuck if no heartbeat for this long
 _RENDER_STALE_SEC = 10.0
@@ -72,251 +43,6 @@ def configure_logging(level: str) -> None:
         level=getattr(logging, level.upper(), logging.INFO),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
-
-
-class ISSOrbitInterpolator:
-    """Interpolates ISS position between API updates using orbital mechanics.
-
-    The ISS follows a predictable ground track due to its 51.6 degree inclination.
-    We can accurately predict position for 30-60 seconds between API calls.
-    """
-
-    def __init__(self, iss_client: ISSClient, api_interval: float = 30.0):
-        self.client = iss_client
-        self.api_interval = api_interval
-
-        # Fetch times are time.monotonic(): the Pi has no RTC, and wall-clock
-        # steps when NTP syncs after boot would corrupt every interval below.
-        self._last_fix: Optional[ISSFix] = None
-        self._last_fetch_time: Optional[float] = None
-
-        self._prev_fix: Optional[ISSFix] = None
-        self._prev_fetch_time: Optional[float] = None
-
-        # Estimated velocity (degrees per second)
-        self._lon_velocity: float = _NOMINAL_LON_VELOCITY
-        self._lat_velocity: float = 0.0
-
-        self._lock = threading.Lock()
-        self._running = False
-        self._thread: Optional[threading.Thread] = None
-        # Interruptible sleep for the fetch loop (set by stop/restart)
-        self._stop_evt = threading.Event()
-        # Generation token: a restarted loop gets a new generation, so a
-        # wedged thread that outlived its 2s join exits at its next check
-        # instead of fetching alongside its replacement.
-        self._generation = 0
-
-        # API backoff state
-        self._consecutive_failures = 0
-
-        # Stats
-        self._api_calls = 0
-        self._interpolated_frames = 0
-
-        # Thread health: monotonic timestamp of last loop iteration
-        self._thread_heartbeat: float = 0.0
-
-        # Set once the first fix arrives (see wait_for_first_fix)
-        self._first_fix_evt = threading.Event()
-
-    def start(self):
-        """Start background API fetching. Returns at once: the first fetch
-        runs on the fetch thread, never on the caller's.
-        """
-        self._running = True
-        self._thread_heartbeat = time.monotonic()
-        self._generation += 1
-        self._thread = threading.Thread(
-            target=self._fetch_loop, args=(self._generation,), daemon=True
-        )
-        self._thread.start()
-        logger.info("ISS Interpolator started (API interval: %ss)", self.api_interval)
-
-    def wait_for_first_fix(self, timeout: float) -> bool:
-        """Block until the first fix arrives or timeout passes.
-
-        Startup uses this as a short grace period, so a healthy network
-        never flashes NO LINK and a dead one delays the first frame by
-        only the timeout.
-        """
-        return self._first_fix_evt.wait(timeout)
-
-    def stop(self):
-        """Stop background fetching."""
-        self._running = False
-        self._stop_evt.set()
-        if self._thread:
-            self._thread.join(timeout=2.0)
-        logger.info(
-            f"ISS Interpolator stopped. "
-            f"API calls: {self._api_calls}, "
-            f"Interpolated frames: {self._interpolated_frames}"
-        )
-
-    def is_healthy(self) -> bool:
-        """Check that the fetch thread is alive and its loop is turning.
-
-        Deliberately says nothing about whether fetches succeed: stale data
-        means the network or the API is down, which the loop already retries
-        with backoff. Restarting the thread cannot fix either.
-        """
-        if self._thread is None or not self._thread.is_alive():
-            return False
-        return time.monotonic() - self._thread_heartbeat <= _THREAD_STALE_SEC
-
-    def restart_if_needed(self) -> bool:
-        """Restart the fetch thread if it has died or wedged. Returns True if restarted."""
-        if self.is_healthy():
-            return False
-        logger.warning(
-            "Fetch thread %s, restarting (failures=%d)",
-            "wedged" if self._thread and self._thread.is_alive() else "died",
-            self._consecutive_failures,
-        )
-        self._running = False
-        self._stop_evt.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
-        self._stop_evt.clear()
-        self.client.reset_session()
-        self.start()
-        return True
-
-    def get_telemetry(self) -> Optional[ISSFix]:
-        """Get current interpolated telemetry (thread-safe, non-blocking).
-
-        Returns None until the first successful fetch, so the display shows
-        NO LINK instead of presenting a made-up position as live data.
-        """
-        with self._lock:
-            if self._last_fix is None:
-                return None
-
-            dt = time.monotonic() - self._last_fetch_time
-
-            # Dead-reckon only within a bounded window past the last real fix.
-            # data_age_sec below still reports the true age so the HUD and
-            # staleness logic stay honest.
-            dt_pos = min(dt, _MAX_EXTRAPOLATION_SEC)
-
-            new_lon = self._last_fix.longitude + (self._lon_velocity * dt_pos)
-            while new_lon > 180:
-                new_lon -= 360
-            while new_lon < -180:
-                new_lon += 360
-
-            new_lat = self._last_fix.latitude + (self._lat_velocity * dt_pos)
-            new_lat = max(-90, min(90, new_lat))
-
-            self._interpolated_frames += 1
-
-            return ISSFix(
-                latitude=new_lat,
-                longitude=new_lon,
-                altitude_km=self._last_fix.altitude_km,
-                velocity_kmh=self._last_fix.velocity_kmh,
-                timestamp=time.time(),
-                data_age_sec=dt,
-            )
-
-    def _do_fetch(self):
-        """Perform a single API fetch and update velocity estimates."""
-        try:
-            fix = self.client.get_fix()
-            now = time.monotonic()
-
-            with self._lock:
-                if self._last_fix is not None:
-                    self._prev_fix = self._last_fix
-                    self._prev_fetch_time = self._last_fetch_time
-
-                self._last_fix = fix
-                self._last_fetch_time = now
-                self._api_calls += 1
-
-                if self._prev_fix is not None and self._prev_fetch_time is not None:
-                    dt = now - self._prev_fetch_time
-                    if dt > _MAX_VELOCITY_DT_SEC:
-                        self._lon_velocity = _NOMINAL_LON_VELOCITY
-                        self._lat_velocity = 0.0
-                    elif dt > 0.1:
-                        dlon = fix.longitude - self._prev_fix.longitude
-                        if dlon > 180:
-                            dlon -= 360
-                        elif dlon < -180:
-                            dlon += 360
-                        self._lon_velocity = dlon / dt
-
-                        dlat = fix.latitude - self._prev_fix.latitude
-                        self._lat_velocity = dlat / dt
-
-                        logger.debug(
-                            f"Velocity: lon={self._lon_velocity:.4f} deg/s, "
-                            f"lat={self._lat_velocity:.4f} deg/s"
-                        )
-
-            self._consecutive_failures = 0
-            self._thread_heartbeat = time.monotonic()
-            if not self._first_fix_evt.is_set():
-                self._first_fix_evt.set()
-                logger.info("First ISS position: Lat %.2f, Lon %.2f",
-                            fix.latitude, fix.longitude)
-            logger.debug(f"API fetch #{self._api_calls}: Lat {fix.latitude:.2f}, Lon {fix.longitude:.2f}")
-
-        except ISSFetchError as e:
-            self._consecutive_failures += 1
-            # Do NOT update _last_fix or _last_fetch_time — preserving the old
-            # timestamp lets data_age_sec in get_telemetry() grow correctly.
-            # Decimate after the first few failures — a dead network otherwise
-            # produces thousands of identical multi-line warnings.
-            if self._consecutive_failures <= 3 or self._consecutive_failures % 20 == 0:
-                detail = ("using last known position"
-                          if self._last_fix is not None
-                          else "no position yet")
-                logger.warning(
-                    "All APIs failed (%dx), %s. Errors: %s",
-                    self._consecutive_failures, detail, e,
-                )
-
-        except Exception:
-            self._consecutive_failures += 1
-            logger.exception("API fetch failed (%dx)", self._consecutive_failures)
-
-    def _fetch_loop(self, generation: int):
-        """Background loop that fetches periodically with exponential backoff.
-
-        Exits when stopped OR when superseded by a newer generation (restart
-        spawned a replacement while this thread was stuck in a sleep/fetch).
-        """
-        def current() -> bool:
-            return self._running and generation == self._generation
-
-        while current():
-            try:
-                # Fetch first, then wait: a (re)started thread tries at once
-                # instead of sitting out a full interval with no data.
-                self._thread_heartbeat = time.monotonic()
-                self._do_fetch()
-                self._thread_heartbeat = time.monotonic()
-
-                # Exponential backoff: 30s → 60s max. Clamp the exponent
-                # before raising: 2 ** failures is evaluated as an unbounded
-                # int before min() can cap it, and overflows float at ~1025
-                # consecutive failures (a ~17 h outage).
-                if self._consecutive_failures > 0:
-                    backoff = min(
-                        _BACKOFF_BASE * (2 ** min(self._consecutive_failures - 1, 6)),
-                        _BACKOFF_MAX
-                    )
-                    logger.debug(f"API backoff: {backoff:.0f}s (failures: {self._consecutive_failures})")
-                else:
-                    backoff = self.api_interval
-
-                self._stop_evt.wait(backoff)
-            except Exception:
-                logger.exception("Unexpected error in fetch loop")
-                self._stop_evt.wait(5.0)
 
 
 class ViewToggle:
@@ -659,8 +385,10 @@ class DisplayRenderer(threading.Thread):
 
 
 # How long startup waits for the first ISS position before drawing without
-# one. Long enough for a healthy fetch, so a normal start never flashes
-# NO LINK; short enough that a dead network barely delays the first frame.
+# one. With cached orbital elements there is no wait at all. Without them
+# this is long enough for a healthy download, so a normal first start never
+# flashes NO LINK, and short enough that a dead network barely delays the
+# first frame.
 _FIRST_FIX_GRACE_SEC = 3.0
 
 
@@ -678,7 +406,7 @@ def run_loop(settings: Settings) -> None:
     signal.signal(signal.SIGTERM, signal_handler)
 
     driver = LcdDisplay(settings)
-    interpolator = ISSOrbitInterpolator(ISSClient(settings), api_interval=30.0)
+    tracker = ISSTracker(ISSClient(settings), settings.state_dir / "iss_elements.json")
     astros_client = AstrosClient()
     renderer = DisplayRenderer(driver)
     hud_composer = HudComposer(driver)
@@ -692,7 +420,7 @@ def run_loop(settings: Settings) -> None:
     try:
         # Both clients fetch on their own threads, so nothing here waits on
         # the network beyond the short grace period below.
-        interpolator.start()
+        tracker.start()
         astros_client.start()
 
         # Toggle switch: GPIO input, or preview mode fallback
@@ -711,9 +439,13 @@ def run_loop(settings: Settings) -> None:
         logger.info("Automatic GC disabled")
         last_gc_time = time.monotonic()
 
-        if not interpolator.wait_for_first_fix(_FIRST_FIX_GRACE_SEC):
-            logger.warning("No ISS position yet; showing NO LINK until the first fetch succeeds")
-        telemetry = interpolator.get_telemetry()
+        if not tracker.wait_for_first_fix(_FIRST_FIX_GRACE_SEC):
+            logger.warning("No ISS position yet; showing NO LINK until orbital "
+                           "elements arrive and the clock is synchronised")
+        telemetry = tracker.get_telemetry()
+        if telemetry is not None:
+            logger.info("ISS position: Lat %.2f, Lon %.2f (elements refreshed %.0f min ago)",
+                        telemetry.latitude, telemetry.longitude, telemetry.data_age_sec / 60)
         renderer.set_telemetry(telemetry)
         hud_composer.set_telemetry(telemetry)
 
@@ -765,7 +497,7 @@ def run_loop(settings: Settings) -> None:
                 renderer.set_view(current_view)
 
             # Always keep ISS telemetry flowing (even in crew view)
-            telemetry = interpolator.get_telemetry()
+            telemetry = tracker.get_telemetry()
             renderer.set_telemetry(telemetry)
             hud_composer.set_telemetry(telemetry)
 
@@ -791,7 +523,7 @@ def run_loop(settings: Settings) -> None:
             # Check fetch thread health every 30 seconds
             if now_mono - last_thread_check > 30.0:
                 last_thread_check = now_mono
-                interpolator.restart_if_needed()
+                tracker.restart_if_needed()
 
             # Periodic GC: collect cyclic references leaked by requests/SSL.
             # Measured: ~7k objects per 30-min interval. Auto-GC stays disabled
@@ -819,7 +551,7 @@ def run_loop(settings: Settings) -> None:
         for thread in (renderer, hud_composer):
             if thread.is_alive():
                 thread.join(timeout=2.0)
-        interpolator.stop()
+        tracker.stop()
         astros_client.stop()
         driver.close()
         logger.info("Done.")

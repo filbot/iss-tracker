@@ -1,0 +1,14 @@
+"""A real ISS element set and positions an independent service computed from it."""
+
+# Published 2026-12-20; epoch 2026-12-20 13:04:11 UTC (Unix 1797771851.8)
+LINE1 = "1 25544U 98067A   26354.54458139  .00003552  00000+0  70354-4 0  9996"
+LINE2 = "2 25544  51.6320  97.7367 0006902 149.1063 211.0333 15.49931960600645"
+EPOCH = 1797771851.832096
+
+# (unix time, latitude, longitude, altitude km, speed km/h) as returned by
+# api.wheretheiss.at/v1/satellites/25544/positions while it served this set.
+REFERENCE = [
+    (1797874376, 26.379357047261, -104.66155498273, 413.25194308819, 27609.761096935),
+    (1797876178, -51.114178699655, -11.840875197952, 435.90235128662, 27537.147751194),
+    (1797892380, -36.586950721751, -122.17306989894, 427.26846626684, 27560.299543489),
+]
