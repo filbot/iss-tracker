@@ -568,7 +568,7 @@ class LcdDisplay:
         # Cached HUD bytes: produced off-thread by HudComposer, consumed by the
         # render thread. The lock guards atomic-swap of bytes + version counters.
         # Per-bar versions let the render thread send only the bars that changed
-        # (split-SPI-transfer strategy: ~5 ms per HUD bar vs ~51 ms full-frame).
+        # (a HUD bar is a tenth of a full frame's SPI time).
         self._hud_lock = threading.Lock()
         self._hud_cache_key: Optional[str] = None
         self._hud_top_bytes: Optional[bytes] = None
@@ -1194,20 +1194,21 @@ class LcdDisplay:
         """Update the display with current ISS telemetry (None = no fix yet,
         drawn as the bare globe with no marker).
 
-        Render-thread fast path. PIL HUD rendering happens off-thread in the
-        HudComposer; this method only consumes the latest pre-rendered bytes
-        and pushes them to SPI. Three transmission strategies, chosen per frame:
+        Render-thread fast path. The HUD is composed off-thread by the
+        HudComposer; this method only consumes its latest bytes and pushes
+        them to SPI. Two transmission strategies, chosen per frame (timings
+        measured at 66.7 MHz SCLK, see bench/RESULTS.md):
 
         Forced full update (init, view-toggle, error recovery):
-          Compose entire frame in _frame_buf and send 307 KB in one transfer.
+          Compose entire frame in _frame_buf and send 307 KB in one
+          transfer (~38 ms).
 
         Globe-region update (all other frames):
           Refresh the disc bbox in _frame_buf_np → draw marker → send the
-          union of disc + marker bboxes (~17 ms SPI). When the composer has
+          union of disc + marker bboxes (~13 ms). When the composer has
           produced new HUD bytes since our last transmission, follow up with
-          one or two HUD-bar region writes (~5 ms each). HUD updates therefore
-          cost ~5–10 ms of extra SPI per frame, never block on PIL, and never
-          force a full-frame transfer.
+          one HUD-bar region write (~4 ms). HUD updates never force a
+          full-frame transfer.
 
         The frame index advances on every call, so the globe always changes
         and there is no marker-only update path.
@@ -1256,13 +1257,12 @@ class LcdDisplay:
     def _flush_hud_if_dirty(self) -> None:
         """Transmit at most one stale HUD bar this frame.
 
-        Spreads the cost of an HUD update across two consecutive frames
-        instead of bundling both bars into one. With both bars sent on the
-        same render iteration, the worst-case frame was globe-region (~35 ms)
-        + 2 × HUD-bar transmission (~50 ms total) ≈ 85 ms. Sending one bar
-        per frame caps that at ~45 ms, leaving every frame comfortably under
-        the 58 ms budget at 17 FPS. The 1-frame tearing window between top
-        and bottom updates is imperceptible.
+        Spreads the cost of a HUD update across two consecutive frames
+        instead of adding both bars to one. At 34 FPS a frame has 29 ms;
+        the globe region takes about 13 ms of SPI at 66.7 MHz and each bar
+        about 4 ms, so one bar per frame keeps the worst case well inside
+        the budget even at lower SPI speeds. The one-frame gap between the
+        top and bottom updates is imperceptible.
 
         Top bar is prioritised so LAT/LON/OVER updates land first.
         """
@@ -1316,8 +1316,8 @@ class LcdDisplay:
         Refreshes the globe disc into _frame_buf_np from the new frame,
         draws the marker, then sends a single SPI transfer covering the union
         of the disc bbox, the old marker bbox, and the new marker bbox. The
-        HUD bytes are not retransmitted, dropping typical SPI cost from
-        ~51 ms (full frame) to ~17 ms.
+        HUD bytes are not retransmitted, which cuts the SPI time to about
+        a third of a full frame's.
         """
         old_bbox = self._prev_marker_bbox
 

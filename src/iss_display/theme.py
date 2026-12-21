@@ -1,7 +1,8 @@
-"""Visual theme constants for the ISS Tracker display.
+"""Visual theme for the ISS Tracker display: built-in defaults, and the
+loader that lays theme.toml over them.
 
-Edit this file to control all visual styling — colors, sizes, fonts,
-and layout — without touching the rendering code.
+Restyle the display by editing theme.toml in the project folder, not this
+file. The dataclasses below define every setting and its default.
 
 3-level cascade for HUD text styles:
 
@@ -52,8 +53,8 @@ class GlobeStyle:
     # Globe sizing
     scale: float = 0.70                    # Globe diameter as fraction of display short edge
     iss_orbit_scale: float = 1.10          # ISS altitude exaggeration (1.0 = on surface)
-    num_frames: int = 240                  # Rotation frames (higher = smoother, more RAM/startup)
-    rotation_period_sec: float = 14.0      # Seconds for one full rotation (~17 FPS at 240 frames)
+    num_frames: int = 240                  # Rotation frames (higher = smoother, bigger frame file, more RAM)
+    rotation_period_sec: float = 14.0      # Seconds for one full rotation (frame rate = num_frames / this)
     map_resolution: str = "110m"           # Natural Earth detail: "110m", "50m" or "10m"
 
     # Colors (all RGB)
@@ -212,11 +213,11 @@ class HudStyle:
     background: RGB = (0, 0, 0)            # Bar background fill
     border_color: RGB = (255, 255, 255)    # Separator line color (default for both bars)
 
-    # ── Update throttle ──
-    # Minimum interval between HUD re-renders (seconds). Each re-render forces a
-    # full-frame SPI write (~51 ms) and PIL drawing (~30 ms), which interrupts
-    # globe rotation. Throttling lets the cheap globe-region path handle most
-    # frames. Lower = more responsive HUD; higher = smoother globe rotation.
+    # ── Update interval ──
+    # How often the HUD is recomposed (seconds). A pass costs about 1 ms off
+    # the render thread, and each changed bar goes out as one small SPI
+    # write on the following frames, so this sets how often the digits
+    # tick, not how smooth the globe is.
     min_render_interval_sec: float = 1.0
 
     # ── HUD-level base text styles (lowest priority in cascade) ──
