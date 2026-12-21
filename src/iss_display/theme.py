@@ -164,7 +164,7 @@ class TopBarStyle:
 
 @dataclass(frozen=True)
 class BottomBarStyle:
-    """Bottom HUD bar: ALT, VEL, AGE.
+    """Bottom HUD bar: ALT, VEL, and NEXT PASS (or a UTC clock).
 
     Bar-level base text styles override the HUD base.
     Per-element styles override the bar base.
@@ -182,7 +182,7 @@ class BottomBarStyle:
     # Per-element overrides
     alt: HudElement = field(default_factory=lambda: HudElement(cell_width=85))
     vel: HudElement = field(default_factory=lambda: HudElement(cell_width=115))
-    age: HudElement = field(default_factory=HudElement)
+    next_pass: HudElement = field(default_factory=HudElement)
 
 
 # ── HUD ──────────────────────────────────────────────────────────────────
@@ -212,6 +212,7 @@ class HudStyle:
     unit_gap: int = 2                      # Horizontal gap before unit suffix (px)
     background: RGB = (0, 0, 0)            # Bar background fill
     border_color: RGB = (255, 255, 255)    # Separator line color (default for both bars)
+    caution_color: RGB = (247, 220, 84)    # NO LINK warnings, in both views
 
     # ── Update interval ──
     # How often the HUD is recomposed (seconds). A pass costs about 1 ms off

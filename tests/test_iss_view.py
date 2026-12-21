@@ -9,14 +9,19 @@ from iss_display.data.geography import region_names
 from iss_display.data.iss_client import ISSFix
 from iss_display.display import lcd_driver
 from iss_display.display.lcd_driver import (
-    _ATLAS_CHARSET, _FRAME_RESYNC_THRESHOLD, _format_age, _rgb_to_rgb565,
+    _ATLAS_CHARSET, _FRAME_RESYNC_THRESHOLD, _format_age, _format_countdown,
+    _rgb_to_rgb565,
 )
 from iss_display.theme import THEME
 
 
-def fix(lat, lon, age=5.0, alt=420.0, vel=27600.0):
+# 2026-12-21 17:28:41 UTC, the moment the HUD tests draw the clock for
+NOW = 1797874121.0
+
+
+def fix(lat, lon, age=5.0, alt=420.0, vel=27600.0, next_pass=None):
     return ISSFix(latitude=lat, longitude=lon, altitude_km=alt,
-                  velocity_kmh=vel, data_age_sec=age)
+                  velocity_kmh=vel, data_age_sec=age, next_pass=next_pass)
 
 
 @pytest.fixture
@@ -24,7 +29,8 @@ def view(lcd, monkeypatch):
     """The shared display, reset to a first frame, with a clock that tests
     step one globe frame at a time."""
     clock = SimpleNamespace(now=5000.0)
-    monkeypatch.setattr(lcd_driver, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(lcd_driver, "time", SimpleNamespace(
+        monotonic=lambda: clock.now, time=lambda: NOW))
     lcd._rotation_start_time = clock.now
     lcd.force_full_frame()
     top, bottom, key = lcd.render_hud_bytes(fix(10.0, 20.0))
@@ -145,21 +151,79 @@ def test_short_stall_advances_one_frame_long_stall_resyncs(view):
 
 
 def hud_key(lcd, telemetry):
-    return lcd.render_hud_bytes(telemetry)[2]
+    return lcd.render_hud_bytes(telemetry, now=NOW)[2]
+
+
+@pytest.fixture
+def home_set(lcd, monkeypatch):
+    monkeypatch.setattr(lcd, "_home_set", True)
+
+
+@pytest.fixture
+def no_home(lcd, monkeypatch):
+    monkeypatch.setattr(lcd, "_home_set", False)
 
 
 def test_hud_values(lcd):
-    assert hud_key(lcd, fix(-22.56, -43.13, age=38.0)) == "22.56°S|043.13°W|420|27,600|38s|0"
-    assert hud_key(lcd, fix(51.6, 179.99, age=5400.0)) == "51.60°N|179.99°E|420|27,600|1h|0"
+    assert hud_key(lcd, fix(-22.56, -43.13)) == "22.56°S|043.13°W|420|27,600|UTC 17:28:41|0"
+    assert hud_key(lcd, fix(51.6, 179.99, alt=413.6, vel=27608.4)).startswith(
+        "51.60°N|179.99°E|414|27,608|")
 
 
 def test_hud_flags_elements_not_refreshed_for_a_day(lcd):
-    assert hud_key(lcd, fix(0.0, 0.0, age=23 * 3600.0)).endswith("|23h|0")
-    assert hud_key(lcd, fix(0.0, 0.0, age=25 * 3600.0)).endswith("|25h|1")
+    assert hud_key(lcd, fix(0.0, 0.0, age=23 * 3600.0)).endswith("|0")
+    assert hud_key(lcd, fix(0.0, 0.0, age=25 * 3600.0)).endswith("|1")
 
 
-def test_hud_shows_dashes_without_a_position(lcd):
-    assert hud_key(lcd, None) == "--|--|--|--|--|1"
+def test_corner_cell_counts_down_to_the_next_pass(lcd, home_set):
+    def corner(rise_in, lasts=300.0):
+        telemetry = fix(0.0, 0.0, next_pass=(NOW + rise_in, NOW + rise_in + lasts))
+        return hud_key(lcd, telemetry).split("|")[4]
+
+    assert corner(5 * 3600 + 7 * 60) == "NEXT PASS 5h07m"
+    assert corner(754.0) == "NEXT PASS 12m34s"
+    assert corner(0.4) == "NEXT PASS 1s"
+    assert corner(0.0) == "NEXT PASS IN VIEW"
+    assert corner(-120.0) == "NEXT PASS IN VIEW"   # two minutes into the pass
+
+
+def test_corner_cell_is_a_utc_clock_without_a_pass(lcd, home_set):
+    # A home too far north or south for the ISS ever to rise
+    assert hud_key(lcd, fix(0.0, 0.0)).split("|")[4] == "UTC 17:28:41"
+
+
+def test_hud_shows_dashes_without_a_position(lcd, home_set):
+    assert hud_key(lcd, None) == "--|--|--|--|NEXT PASS --|1"
+
+
+def test_hud_shows_dashes_without_a_position_or_home(lcd, no_home):
+    # No position can mean the clock isn't set yet, so no clock either
+    assert hud_key(lcd, None) == "--|--|--|--|UTC --|1"
+
+
+def test_format_countdown():
+    cases = {
+        3 * 86400 + 4 * 3600: "3d04h", 86400: "1d00h", 86399: "23h59m",
+        3600: "1h00m", 3599: "59m59s", 60: "1m00s", 59.2: "1m00s", 59: "59s",
+        0.01: "1s", 0: "IN VIEW", -30: "IN VIEW",
+    }
+    assert {s: _format_countdown(s) for s in cases} == cases
+
+
+def test_corner_cell_never_reaches_the_vel_readout(lcd):
+    grid = lcd._hud_grid
+    elements = lcd._resolved
+    vel_x = grid + elements["alt"].cell_width + grid
+    vel_end = (vel_x + lcd._text_width("27,999", elements["vel"].value.atlas)
+               + lcd._hud_unit_gap + lcd._text_width("km/h", elements["vel"].unit.atlas))
+    available = lcd.width - grid - vel_end
+    corner = elements["next_pass"]
+    for label in ("NEXT PASS", "UTC"):
+        assert set(label) <= set(_ATLAS_CHARSET)
+        assert lcd._text_width(label, corner.label.atlas) <= available
+    for value in ("23:59:59", "IN VIEW", "23h59m", "59m59s", "99d23h", "--"):
+        assert set(value) <= set(_ATLAS_CHARSET), value
+        assert lcd._text_width(value, corner.value.atlas) <= available, value
 
 
 def test_hud_bars_are_the_right_size(lcd):

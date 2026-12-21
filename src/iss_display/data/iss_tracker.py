@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 from iss_display.data.iss_client import ISSClient, ISSFetchError, ISSFix
 from iss_display.data.orbit import Orbit, OrbitError
@@ -46,6 +46,40 @@ _THREAD_STALE_SEC = 120.0
 _HEARTBEAT_SEC = 30.0
 
 
+# With no pass found, look again this often (the search covers three days,
+# so this only matters far enough north or south that the ISS never rises).
+_PASS_RETRY_SEC = 3600.0
+
+
+class PassPredictor:
+    """Finds when the ISS next rises over one place, and remembers the
+    answer until it is used up.
+
+    A search costs about 25 ms, so it runs only when needed: the first
+    time, when the pass it found has ended, and when new orbital elements
+    arrive (which move a pass by a second or two at most).
+    """
+
+    def __init__(self, latitude: float, longitude: float):
+        self.latitude = latitude
+        self.longitude = longitude
+        self._orbit: Optional[Orbit] = None   # private copy: see Orbit on threads
+        self._pass: Optional[Tuple[float, float]] = None
+        self._search_again_at = float("-inf")
+
+    def next_pass(self, orbit: Orbit, now: float) -> Optional[Tuple[float, float]]:
+        """(rise, set) of the current or next pass at time now, or None."""
+        new_elements = self._orbit is None or self._orbit.line1 != orbit.line1
+        if new_elements:
+            self._orbit = Orbit(orbit.line1, orbit.line2)
+        over = self._pass is not None and now > self._pass[1]
+        retry = self._pass is None and now >= self._search_again_at
+        if new_elements or over or retry:
+            self._pass = self._orbit.next_pass(self.latitude, self.longitude, now)
+            self._search_again_at = now + _PASS_RETRY_SEC
+        return self._pass
+
+
 class ISSTracker:
     """Computes the ISS position from orbital elements it keeps up to date.
 
@@ -61,10 +95,13 @@ class ISSTracker:
     """
 
     def __init__(self, client: ISSClient, cache_path: Optional[Path] = None,
-                 clock_synced: Callable[[], bool] = clock_synchronized):
+                 clock_synced: Callable[[], bool] = clock_synchronized,
+                 home: Optional[Tuple[float, float]] = None):
         self.client = client
         self._cache_path = cache_path
         self._clock_synced = clock_synced
+        # Only get_telemetry's caller uses this, so it needs no lock
+        self._passes = PassPredictor(*home) if home is not None else None
 
         self._lock = threading.Lock()
         self._orbit: Optional[Orbit] = None
@@ -179,8 +216,10 @@ class ISSTracker:
                 age = max(0.0, time.time() - self._fetched_wall)
                 self._fetched_mono = time.monotonic() - age
             age = time.monotonic() - self._fetched_mono
+        now = time.time()
         try:
-            point = orbit.subpoint(time.time())
+            point = orbit.subpoint(now)
+            next_pass = self._passes.next_pass(orbit, now) if self._passes else None
         except OrbitError as e:
             if not self._propagation_warned:
                 self._propagation_warned = True
@@ -192,6 +231,7 @@ class ISSTracker:
             altitude_km=point.altitude_km,
             velocity_kmh=point.velocity_kmh,
             data_age_sec=age,
+            next_pass=next_pass,
         )
 
     def _clock_ok(self) -> bool:

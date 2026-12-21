@@ -71,10 +71,10 @@ value_y             = 22
 unit_gap            = 2
 background          = [0, 0, 0]
 border_color        = [0, 0, 0]
+caution_color       = [247, 220, 84]    # Boeing amber: NO LINK warnings, in both views
 
-# Throttle HUD re-renders. Each re-render forces a full-frame SPI write that
-# briefly interrupts globe rotation. Lower = more responsive HUD digits;
-# higher = smoother globe rotation. 1.0 = update HUD once per second.
+# How often the HUD readouts are redrawn, in seconds. 1.0 = once a second,
+# which is what makes the clock and the pass countdown tick.
 min_render_interval_sec = 1.0
 
 # Base text styles — apply to ALL HUD elements unless overridden below.
@@ -109,7 +109,7 @@ cell_width          = 100
 color               = [252, 129, 208]     # Pink
 
 
-# ── Bottom Bar: ALT, VEL, AGE ───────────────────────────────────────────
+# ── Bottom Bar: ALT, VEL, NEXT PASS (or UTC) ────────────────────────────
 
 [hud.bottom]
 height              = 48
@@ -120,7 +120,6 @@ cell_width          = 85
 [hud.bottom.vel]
 cell_width          = 115
 
-[hud.bottom.age]
-# AGE value in amber (Boeing "caution/advisory" color)
-[hud.bottom.age.value]
-color               = [247, 220, 84]     # Boeing yellow
+# The right-hand cell: a countdown to the next pass over HOME_LAT/HOME_LON
+# from .env, or a UTC clock when no home location is set.
+[hud.bottom.next_pass]

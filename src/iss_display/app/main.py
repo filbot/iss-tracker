@@ -150,9 +150,11 @@ class HudComposer(threading.Thread):
     rendering held the GIL for ~30 ms per pass, which stalled the render
     thread mid-frame once per tick and read as a rhythmic rotation hitch.
 
-    Pacing: wakes every ``min_render_interval_sec`` (theme.toml) and re-renders
-    if telemetry has been set. The render thread polls per-bar version counters
-    on LcdDisplay and transmits only the bars whose version has advanced.
+    Pacing: wakes every ``min_render_interval_sec`` (theme.toml), in step
+    with the wall clock, so at the default 1 s the clock and countdown in
+    the HUD change exactly once a second and never skip or repeat one. The
+    render thread polls per-bar version counters on LcdDisplay and
+    transmits only the bars whose version has advanced.
     """
 
     def __init__(self, lcd_display: LcdDisplay):
@@ -162,7 +164,7 @@ class HudComposer(threading.Thread):
         self._lock = threading.Lock()
         self._telemetry: Optional[ISSFix] = None  # None = no fix yet
         self._wakeup = threading.Event()
-        self._interval = lcd_display._hud_min_render_interval
+        self._interval = max(0.05, lcd_display._hud_min_render_interval)
 
     def set_telemetry(self, telemetry: Optional[ISSFix]) -> None:
         """Update the telemetry snapshot consumed by the next composer pass."""
@@ -175,8 +177,10 @@ class HudComposer(threading.Thread):
 
     def run(self) -> None:
         while self._running:
-            # Wait either for the throttle interval or an explicit wake (stop).
-            self._wakeup.wait(timeout=self._interval)
+            # Wait for the next interval boundary on the wall clock (plus a
+            # hair, to be safely past it), or an explicit wake (stop).
+            until_boundary = self._interval - (time.time() % self._interval)
+            self._wakeup.wait(timeout=until_boundary + 0.01)
             self._wakeup.clear()
             if not self._running:
                 return
@@ -406,7 +410,8 @@ def run_loop(settings: Settings) -> None:
     signal.signal(signal.SIGTERM, signal_handler)
 
     driver = LcdDisplay(settings)
-    tracker = ISSTracker(ISSClient(settings), settings.state_dir / "iss_elements.json")
+    tracker = ISSTracker(ISSClient(settings), settings.state_dir / "iss_elements.json",
+                         home=settings.home)
     astros_client = AstrosClient()
     renderer = DisplayRenderer(driver)
     hud_composer = HudComposer(driver)

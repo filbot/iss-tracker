@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional, Tuple
 
 from dotenv import load_dotenv
 
@@ -22,10 +23,32 @@ def _as_bool(value: str, *, default: bool = False) -> bool:
     return default
 
 
+def _home_location() -> Optional[Tuple[float, float]]:
+    """HOME_LAT / HOME_LON as (latitude, longitude), or None if unset."""
+    raw_lat = os.getenv("HOME_LAT", "").strip()
+    raw_lon = os.getenv("HOME_LON", "").strip()
+    if not raw_lat and not raw_lon:
+        return None
+    if not raw_lat or not raw_lon:
+        raise ValueError("Set both HOME_LAT and HOME_LON in .env, or neither")
+    try:
+        lat, lon = float(raw_lat), float(raw_lon)
+    except ValueError:
+        raise ValueError(
+            f"HOME_LAT and HOME_LON must be decimal degrees like 37.77 and -122.42, "
+            f"got {raw_lat!r} and {raw_lon!r}") from None
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        raise ValueError(
+            f"HOME_LAT must be between -90 and 90 and HOME_LON between -180 and 180, "
+            f"got {lat} and {lon}")
+    return lat, lon
+
+
 @dataclass(frozen=True)
 class Settings:
     iss_tle_url: str
     state_dir: Path
+    home: Optional[Tuple[float, float]]   # (latitude, longitude) for NEXT PASS
     display_width: int
     display_height: int
     preview_dir: Path
@@ -53,6 +76,7 @@ class Settings:
                 "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE",
             ),
             state_dir=state_dir,
+            home=_home_location(),
             display_width=int(os.getenv("DISPLAY_WIDTH", "320")),
             display_height=int(os.getenv("DISPLAY_HEIGHT", "480")),
             preview_dir=preview_dir,

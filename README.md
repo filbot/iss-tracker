@@ -10,6 +10,7 @@ A Raspberry Pi display that tracks the International Space Station in real time.
 
 - A spinning 3D globe with a marker that follows the ISS
 - Live latitude, longitude, altitude, speed, and the continent, ocean, or sea below
+- A countdown to the next time the ISS passes over your home
 - The position is calculated on the Pi itself, so it keeps tracking through internet outages
 - A People in Space view listing every astronaut in orbit and their spacecraft
 - An optional toggle switch to flip between the two views
@@ -183,7 +184,7 @@ The `source .venv/bin/activate` line turns on the app's private Python environme
 cp .env.example .env
 ```
 
-The defaults work as-is. You only need to edit `.env` to change pin numbers or other settings (see [Configuration](#configuration)).
+The defaults work as-is. The one setting worth adding is where you live, so the display can count down to the next pass over your home; see [Setting your home location](#setting-your-home-location). Everything else, such as pin numbers, is covered in [Configuration](#configuration).
 
 ### 6. Give your user access to the pins
 
@@ -256,13 +257,31 @@ The default view is a rotating globe with a glowing marker at the ISS position. 
 | **OVER** | The continent, ocean, or sea below the ISS |
 | **ALT** | Altitude in km |
 | **VEL** | Speed in km/h |
-| **LAST** | Time since the orbit data was last refreshed, like `38s`, `12m`, or `5h` |
+| **NEXT PASS** | Time until the ISS next rises over your home, like `5h07m` or `12m34s`, and `IN VIEW` while it's up. Needs your [home location](#setting-your-home-location). |
+| **UTC** | Shown in place of NEXT PASS when no home location is set: the time in UTC, the time zone the ISS runs on |
 
-The app doesn't ask the internet where the ISS is. Every two hours it downloads the station's orbit data, a few lines of numbers describing its path, and from those and the Pi's clock it calculates the position itself, many times a second. **LAST** therefore counts up to about `2h` and starts again, which is normal.
+The app doesn't ask the internet where the ISS is. Every two hours it downloads the station's orbit data, a few lines of numbers describing its path, and from those and the Pi's clock it calculates the position itself, many times a second.
 
 If the internet connection drops, the marker keeps tracking from the orbit data it already has, which is saved on the SD card and survives restarts. After a full day without a refresh, **OVER** changes to an amber **NO LINK** warning: the position is still a good estimate, but it slowly drifts from the truth, by up to a couple of degrees a day if the station has fired its engines since.
 
 The calculation needs the right time, and the Pi has no clock battery, so after a power cut it relies on the internet to set its clock. Until it has both the orbit data and the right time, the globe turns with no marker, the readings show `--`, and **OVER** shows **NO LINK**. With a working connection that takes a few seconds after boot.
+
+### Setting your home location
+
+Tell the app where you are and the bottom-right corner counts down to the station's next pass over you. Add two lines to `.env`, then restart the app:
+
+```bash
+HOME_LAT=37.77
+HOME_LON=-122.42
+```
+
+These are your latitude and longitude in decimal degrees. North and east are positive, south and west are negative, so the example is San Francisco. To find yours, right-click your location in Google Maps or OpenStreetMap and copy the two numbers shown. Two decimal places is plenty. The location is only used for this calculation on the Pi and is never sent anywhere.
+
+A pass starts when the station climbs 10° above your horizon, about the width of a fist held at arm's length, and ends when it drops back below. A pass lasts up to seven minutes. Passes come a few at a time, about 90 minutes apart, and then there can be a wait of 15 hours or more before the next run. While one is under way the countdown reads `IN VIEW`, and on the globe the marker is close to your part of the world.
+
+`IN VIEW` means the station is above your horizon, not that you can see it. It's only visible to the naked eye near dawn or dusk, when your sky is dark but the station, 400 km up, is still in sunlight. The countdown includes every pass, day or night.
+
+North of about 64° or south of about −64° the station never climbs that high, so the corner shows the UTC clock instead.
 
 ### People in Space view
 
@@ -348,6 +367,8 @@ Check the log: `journalctl --user -u iss-display -f`. If the display can't be in
 |----------|---------|-------------|
 | `ISS_TLE_URL` | `https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE` | Where the ISS orbit data is downloaded from. It can return plain two-line elements or JSON with `line1` and `line2` fields. |
 | `ISS_STATE_DIR` | `var` | Where the downloaded orbit data is kept between restarts |
+| `HOME_LAT` | *(unset)* | Your latitude in decimal degrees, north positive. Set it together with `HOME_LON` to get the NEXT PASS countdown. |
+| `HOME_LON` | *(unset)* | Your longitude in decimal degrees, east positive |
 | `GPIO_DC` | `22` | LCD data/command pin |
 | `GPIO_RST` | `27` | LCD reset pin |
 | `GPIO_BL` | `18` | LCD backlight pin |
@@ -381,6 +402,8 @@ color = [0, 255, 255]
 
 Styles cascade from the HUD base, to each bar, to individual elements, so you can set a style broadly and override it where needed. Delete any line to fall back to the built-in default.
 
+If you customised `theme.toml` in an earlier version, two names have changed. The bottom-right cell is now `[hud.bottom.next_pass]`, not `[hud.bottom.age]`, and the amber of the NO LINK warning is `caution_color` under `[hud]`. The old names are ignored with a warning in the log.
+
 The globe is rendered ahead of time, so after changing any `[globe]` setting you need to render it again on a computer with Cartopy installed. See [Globe frames](#globe-frames). `map_resolution` sets the coastline detail from Natural Earth: `110m` (the default), `50m`, or `10m`. On the 3.5" panel, `50m` coastlines look noisier than `110m`.
 
 ### Data sources
@@ -406,6 +429,8 @@ The orbit data is a two-line element set (TLE): the standard, published descript
 One calculation takes about 50 microseconds on a Pi 3, so the position is always current and there is nothing to interpolate. A fresh element set is accurate to a kilometre or so. The error grows by a few kilometres a day, and faster after a reboost, when the station raises its orbit and the old elements no longer describe it. That's why the app refreshes every two hours and flags data older than a day.
 
 The elements are saved to `var/iss_elements.json` after each download, so a restart doesn't need the network, and a restart within two hours of the last download doesn't make another one.
+
+The same calculation runs forward in time for the NEXT PASS countdown. The app works out how high the station will stand in your sky every 20 seconds over the next three days, takes the first moment it is more than 10° up, and narrows the rise and set times down to the second. That search takes about 25 ms and is repeated only when a pass ends or new elements arrive.
 
 A position is only shown once the clock can be trusted: either systemd reports the clock synchronised, or the clock agrees to within 15 seconds with the server the elements came from. A Pi that has just booted without internet still shows the time of its last shutdown, and a clock three hours out would put the marker two orbits from the truth.
 
@@ -522,7 +547,7 @@ pip install -e '.[dev]'
 pytest
 ```
 
-The tests cover the orbit calculation (against positions from an independent service), downloading and caching the orbital elements, the clock check, the region lookup, the view switch, both views' rendering, the theme loader, and whether the committed globe frames match `theme.toml`. They don't need the display or a network connection.
+The tests cover the orbit calculation (against positions from an independent service), pass prediction, downloading and caching the orbital elements, the clock check, the region lookup, the view switch, both views' rendering, the theme loader, and whether the committed globe frames match `theme.toml`. They don't need the display or a network connection.
 
 ---
 

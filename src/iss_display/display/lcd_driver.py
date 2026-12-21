@@ -3,6 +3,7 @@ import math
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Optional, Tuple, Union, TYPE_CHECKING
 
 from PIL import Image, ImageDraw, ImageFont
@@ -63,24 +64,40 @@ _CREW_STALE_SEC = 900.0
 
 
 def _format_age(age_sec: int) -> str:
-    """Humanize a data age: 38s → 12m → 47h. Keeps the LAST cell readable
-    during long outages instead of overflowing with a raw seconds count."""
+    """Humanize a data age: 38s → 12m → 47h. Keeps the crew view's footer
+    short during long outages instead of showing a raw seconds count."""
     if age_sec < 60:
         return f"{age_sec}s"
     if age_sec < 3600:
         return f"{age_sec // 60}m"
     return f"{age_sec // 3600}h"
 
+
+def _format_countdown(seconds: float) -> str:
+    """Time until a pass, in at most six characters: 2d03h → 5h07m →
+    12m34s → 45s, then IN VIEW once it has begun. Rounds up, so the last
+    thing shown before IN VIEW is 1s."""
+    if seconds <= 0:
+        return "IN VIEW"
+    total = math.ceil(seconds)
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        return f"{total // 60}m{total % 60:02d}s"
+    if total < 86400:
+        return f"{total // 3600}h{total % 3600 // 60:02d}m"
+    return f"{total // 86400}d{total % 86400 // 3600:02d}h"
+
 RGB = Tuple[int, int, int]
 
 # Characters pre-rendered into each HUD glyph atlas. Covers telemetry values
-# (digits, degree, N/S/E/W, units), labels, and every region name that
-# geography.get_common_area_name can return, plus NO LINK.
+# (digits, degree, N/S/E/W, units, the clock's colons), labels, and every
+# region name that geography.get_common_area_name can return, plus NO LINK.
 _ATLAS_CHARSET = (
     "0123456789"
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     "abcdefghijklmnopqrstuvwxyz"
-    " .,°'/-"
+    " .,°'/-:"
 )
 
 
@@ -527,7 +544,7 @@ class LcdDisplay:
         self._resolved: dict[str, _ResolvedElement] = {}
         for bar, names, has_unit in [
             (hud.top, ["lat", "lon", "over"], [False, False, False]),
-            (hud.bottom, ["alt", "vel", "age"], [True, True, False]),
+            (hud.bottom, ["alt", "vel", "next_pass"], [True, True, False]),
         ]:
             for name, unit_flag in zip(names, has_unit):
                 element = getattr(bar, name)
@@ -585,8 +602,7 @@ class LcdDisplay:
         self._hud_min_render_interval = THEME.hud.min_render_interval_sec
 
         # ── Glyph atlases + RGB565 bar buffers (PIL-free HUD hot path) ──
-        # One atlas per unique (font, color) pair; the NO LINK indicator
-        # reuses the age element's atlas (same font/size, amber color).
+        # One atlas per unique (font, color) pair.
         atlas_cache: dict = {}
 
         def atlas_for(font, color):
@@ -601,10 +617,14 @@ class LcdDisplay:
             if el.unit is not None:
                 el.unit.atlas = atlas_for(el.unit.font, el.unit.color)
 
-        # NO LINK: OVER-cell font in the age (amber) color
+        # NO LINK: OVER-cell font in the caution color
         self._no_link_atlas = atlas_for(
-            self._resolved["over"].value.font, self._resolved["age"].value.color
+            self._resolved["over"].value.font, hud.caution_color
         )
+
+        # With a home location the bottom-right cell counts down to the
+        # next pass; without one it shows a UTC clock.
+        self._home_set = self.settings.home is not None
 
         self._hud_bg565 = _rgb_to_rgb565(*self._hud_bg)
         self._hud_top_border565 = _rgb_to_rgb565(*self._hud_top_border)
@@ -668,7 +688,20 @@ class LcdDisplay:
             x += w
         return x
 
-    def render_hud_bytes(self, telemetry: Optional["ISSFix"]) -> Tuple[bytes, bytes, str]:
+    def _corner_cell(self, telemetry: Optional["ISSFix"], now: float) -> Tuple[str, str]:
+        """Label and value for the bottom-right cell: the countdown to the
+        next pass over the home location, or a UTC clock when there is no
+        home location or no pass in sight (far north or south)."""
+        if telemetry is None:
+            # No position also covers "the clock can't be trusted yet", so
+            # don't show the clock either.
+            return ("NEXT PASS" if self._home_set else "UTC"), "--"
+        if telemetry.next_pass is not None:
+            return "NEXT PASS", _format_countdown(telemetry.next_pass[0] - now)
+        return "UTC", datetime.fromtimestamp(now, timezone.utc).strftime("%H:%M:%S")
+
+    def render_hud_bytes(self, telemetry: Optional["ISSFix"],
+                         now: Optional[float] = None) -> Tuple[bytes, bytes, str]:
         """Compose the HUD bars from glyph atlases and return RGB565 bytes.
 
         Pure numpy tile pastes — no PIL in this path. The old PIL version
@@ -682,13 +715,17 @@ class LcdDisplay:
         copies and safe to hand across threads.
 
         telemetry is None until there is a position to show: every value
-        shows "--" and OVER shows NO LINK.
+        shows "--" and OVER shows NO LINK. now is the Unix time the clock
+        and countdown are drawn for (default: the current time).
 
         Returns (top_bytes, bottom_bytes, cache_key).
         """
+        if now is None:
+            now = time.time()
+        corner_label, corner_val = self._corner_cell(telemetry, now)
         if telemetry is None:
             lat = lon = 0.0
-            lat_val = lon_val = alt_val = vel_val = age_val = "--"
+            lat_val = lon_val = alt_val = vel_val = "--"
             stale = True
         else:
             lat = telemetry.latitude
@@ -699,10 +736,10 @@ class LcdDisplay:
             lon_val = f"{abs(lon):06.2f}\u00b0{lon_dir}"
             alt_val = f"{telemetry.altitude_km:,.0f}"
             vel_val = f"{telemetry.velocity_kmh:,.0f}"
-            age_val = _format_age(int(telemetry.data_age_sec))
             stale = telemetry.data_age_sec >= _STALE_DATA_SEC
 
-        cache_key = f"{lat_val}|{lon_val}|{alt_val}|{vel_val}|{age_val}|{int(stale)}"
+        cache_key = (f"{lat_val}|{lon_val}|{alt_val}|{vel_val}|"
+                     f"{corner_label} {corner_val}|{int(stale)}")
 
         w = self.width
         g = self._hud_grid
@@ -728,7 +765,7 @@ class LcdDisplay:
 
         # Region indicator (right-aligned). With elements too old to trust
         # the position is a rough prediction, so the region is shown as
-        # NO LINK in amber (Boeing caution color, shared with the LAST readout).
+        # NO LINK in amber (the Boeing caution color).
         over_el = self._resolved["over"]
         if stale:
             region = "NO LINK"
@@ -776,13 +813,13 @@ class LcdDisplay:
         self._blit_text(bot, vel_end + self._hud_unit_gap,
                         value_y + vel_el.unit_baseline_offset, "km/h", vel_el.unit.atlas)
 
-        # Data age indicator (right-aligned)
-        age_el = self._resolved["age"]
+        # Next pass or UTC clock (right-aligned)
+        corner_el = self._resolved["next_pass"]
         right_edge = w - g
-        age_label_w = self._text_width("LAST", age_el.label.atlas)
-        self._blit_text(bot, right_edge - age_label_w, label_y, "LAST", age_el.label.atlas)
-        age_text_w = self._text_width(age_val, age_el.value.atlas)
-        self._blit_text(bot, right_edge - age_text_w, value_y, age_val, age_el.value.atlas)
+        label_w = self._text_width(corner_label, corner_el.label.atlas)
+        self._blit_text(bot, right_edge - label_w, label_y, corner_label, corner_el.label.atlas)
+        value_w = self._text_width(corner_val, corner_el.value.atlas)
+        self._blit_text(bot, right_edge - value_w, value_y, corner_val, corner_el.value.atlas)
 
         return top.tobytes(), bot.tobytes(), cache_key
 
@@ -831,8 +868,8 @@ class LcdDisplay:
         self._crew_group_font = self._get_font(None, 12)
         self._crew_list_font = self._get_font(None, 11)
         self._crew_footer_font = self._get_font(None, 10)
-        # Stale-data warnings share the ISS view's amber LAST color.
-        self._crew_warn_color: RGB = self._resolved["age"].value.color
+        # Stale-data warnings share the ISS view's NO LINK color.
+        self._crew_warn_color: RGB = THEME.hud.caution_color
 
     def invalidate_crew_cache(self):
         """Reset crew view cache so the next render_crew_view() redraws."""

@@ -6,7 +6,7 @@ import json
 import logging
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
-from typing import Optional
+from typing import Optional, Tuple
 
 import requests
 
@@ -38,6 +38,10 @@ class ISSFix:
     altitude_km: float
     velocity_kmh: float
     data_age_sec: float = 0.0   # Seconds since the orbital elements were last refreshed
+    # When the ISS next rises above the home location and sets again, as
+    # Unix times; rise is in the past while a pass is under way. None with
+    # no home location set, or no pass in the next few days.
+    next_pass: Optional[Tuple[float, float]] = None
 
 
 @dataclass(frozen=True)

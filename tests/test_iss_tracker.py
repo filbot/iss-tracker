@@ -386,3 +386,81 @@ def test_unreadable_cache_is_ignored(clock, tmp_path, contents):
     tracker._do_fetch()
     assert tracker.get_telemetry() is not None
     assert json.loads(cache.read_text())["line1"] == LINE1
+
+
+# ─── Next pass ────────────────────────────────────────────────────────────
+
+def home_under_the_track(seconds_ahead):
+    """A home location the ISS passes straight over, this long after NOW."""
+    below = Orbit(LINE1, LINE2).subpoint(NOW + seconds_ahead)
+    return below.latitude, below.longitude
+
+
+def test_no_next_pass_without_a_home_location(clock):
+    tracker, client = make(clock)
+    client.serve()
+    tracker._do_fetch()
+    assert tracker.get_telemetry().next_pass is None
+
+
+def test_next_pass_is_reported_for_the_home_location(clock):
+    client = FakeClient(clock)
+    tracker = ISSTracker(client, clock_synced=lambda: True, home=home_under_the_track(1800))
+    client.serve()
+    tracker._do_fetch()
+
+    rise, set_ = tracker.get_telemetry().next_pass
+    assert rise < NOW + 1800 < set_
+    assert rise > NOW
+
+    clock.advance(1800)                      # now overhead: same pass, under way
+    assert tracker.get_telemetry().next_pass == (rise, set_)
+
+    clock.advance(600)                       # it has set: on to the following one
+    later_rise, _ = tracker.get_telemetry().next_pass
+    assert later_rise > set_
+
+
+def test_pass_search_runs_only_when_needed(clock, monkeypatch):
+    searches = []
+    real = Orbit.next_pass
+
+    def counting(self, lat, lon, start, **kwargs):
+        searches.append(start)
+        return real(self, lat, lon, start, **kwargs)
+
+    monkeypatch.setattr(Orbit, "next_pass", counting)
+    client = FakeClient(clock)
+    tracker = ISSTracker(client, clock_synced=lambda: True, home=home_under_the_track(1800))
+    client.serve()
+    tracker._do_fetch()
+
+    for _ in range(50):                      # the main loop asks ten times a second
+        tracker.get_telemetry()
+        clock.advance(0.1)
+    assert len(searches) == 1
+
+    client.serve(NEWER_LINE1, NEWER_LINE2)   # new elements: search again, once
+    tracker._do_fetch()
+    tracker.get_telemetry()
+    tracker.get_telemetry()
+    assert len(searches) == 2
+
+
+def test_pass_search_retries_hourly_where_the_iss_never_rises(clock, monkeypatch):
+    searches = []
+    real = Orbit.next_pass
+    monkeypatch.setattr(Orbit, "next_pass",
+                        lambda self, *a, **k: searches.append(1) or real(self, *a, **k))
+    client = FakeClient(clock)
+    tracker = ISSTracker(client, clock_synced=lambda: True, home=(78.0, 15.0))
+    client.serve()
+    tracker._do_fetch()
+
+    assert tracker.get_telemetry().next_pass is None
+    clock.advance(1800)
+    assert tracker.get_telemetry().next_pass is None
+    assert len(searches) == 1
+    clock.advance(1801)
+    tracker.get_telemetry()
+    assert len(searches) == 2
