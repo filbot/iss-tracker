@@ -27,7 +27,7 @@ RestartSteps=5
 RestartMaxDelaySec=60
 
 # Resource limits (requires cgroup_enable=memory in cmdline.txt).
-# Measured on a Pi 3B at 480 frames: about 80 MB for the service, 48 MB
+# Measured on a Pi 3B at 480 frames: about 90 MB for the service, 48 MB
 # of it the globe frames. These limits were sized for the old on-device
 # globe build and now only catch a leak.
 MemoryMax=450M

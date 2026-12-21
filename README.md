@@ -77,6 +77,13 @@ source .venv/bin/activate
 pip install -e .
 ```
 
+The `pip install -e .` line matters even if the app was already installed, because an update can need a library the old version didn't. If the app runs as a service (setup step 8), reload and restart it so it picks up the new version:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user restart iss-display.service
+```
+
 ### Starting over
 
 If an install went wrong and you're not sure what state things are in, delete the project folder and download it again. This only removes the app. Your Raspberry Pi OS install and setup steps 1, 2, 3, and 6 stay as they are.
@@ -452,7 +459,7 @@ git add src/iss_display/assets/regions.npz
 
 The app exits on purpose, so systemd can retry, when the display can't be initialized at startup or when SPI writes fail 20 times in a row.
 
-The app uses about 80 MB. Memory is capped at 450 MB, but systemd only enforces the cap if `cgroup_enable=memory` is in `/boot/firmware/cmdline.txt`.
+The app uses about 90 MB. Memory is capped at 450 MB, but systemd only enforces the cap if `cgroup_enable=memory` is in `/boot/firmware/cmdline.txt`.
 
 ### System resilience
 
