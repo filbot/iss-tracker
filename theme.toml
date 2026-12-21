@@ -123,3 +123,6 @@ cell_width          = 115
 # The right-hand cell: a countdown to the next pass over HOME_LAT/HOME_LON
 # from .env, or a UTC clock when no home location is set.
 [hud.bottom.next_pass]
+# Value in amber, to set the countdown apart from the white flight readings
+[hud.bottom.next_pass.value]
+color               = [247, 220, 84]     # Boeing yellow

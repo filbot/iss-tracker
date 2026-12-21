@@ -187,6 +187,18 @@ def test_corner_cell_counts_down_to_the_next_pass(lcd, home_set):
     assert corner(-120.0) == "NEXT PASS IN VIEW"   # two minutes into the pass
 
 
+def test_corner_value_is_amber_and_the_flight_readings_are_not(lcd, home_set):
+    amber = _rgb_to_rgb565(247, 220, 84)
+    telemetry = fix(0.0, 0.0, next_pass=(NOW + 3600.0, NOW + 3900.0))
+    _, bottom, _ = lcd.render_hud_bytes(telemetry, now=NOW)
+    bar = np.frombuffer(bottom, dtype='>u2').reshape(lcd._hud_bot_height, lcd.width)
+    columns = np.nonzero((bar == amber).any(axis=0))[0]
+    assert columns.size > 0
+    grid = lcd._hud_grid
+    corner_x = grid + lcd._resolved["alt"].cell_width + grid + lcd._resolved["vel"].cell_width
+    assert columns.min() >= corner_x
+
+
 def test_corner_cell_is_a_utc_clock_without_a_pass(lcd, home_set):
     # A home too far north or south for the ISS ever to rise
     assert hud_key(lcd, fix(0.0, 0.0)).split("|")[4] == "UTC 17:28:41"
