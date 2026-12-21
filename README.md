@@ -254,7 +254,9 @@ The app fetches a new position every 30 seconds and moves the marker smoothly in
 
 ### People in Space view
 
-A list of every astronaut currently in orbit, grouped by spacecraft. It refreshes every 5 minutes.
+A list of everyone currently in orbit, grouped by where they are: the ISS first, then Tiangong, then any spacecraft flying by itself. Each group shows its head count, and each row shows a name and the spacecraft that person launched on. The bar at the top shows how many people and spacecraft are in orbit and the current ISS expedition number.
+
+The list refreshes every 5 minutes, and the bottom line shows how old it is. Rows get tighter as the list grows, so a busy day still fits, and long names are shortened with `…`. If the list hasn't refreshed for 15 minutes, the bottom line turns amber and starts with **NO LINK**. Before the first list arrives, the view shows **NO DATA**.
 
 ### Switching views
 
@@ -473,7 +475,7 @@ pip install pytest
 pytest
 ```
 
-The tests cover the position interpolator, the ISS API client, the region lookup, the view switch, and whether the committed globe frames match `theme.toml`. They don't need the display attached.
+The tests cover the position interpolator, the ISS API client, the region lookup, the view switch, the People in Space layout, and whether the committed globe frames match `theme.toml`. They don't need the display attached.
 
 ---
 

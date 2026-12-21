@@ -55,6 +55,10 @@ _MAX_PREVIEW_FILES = 100
 # an amber NO LINK indicator and the LAST readout goes humanized (12m / 47h).
 _STALE_DATA_SEC = 600.0
 
+# Crew data older than this is flagged in the People in Space footer. The
+# feed is refreshed every 5 minutes, so this is three missed refreshes.
+_CREW_STALE_SEC = 900.0
+
 
 def _format_age(age_sec: int) -> str:
     """Humanize a data age: 38s → 12m → 47h. Keeps the LAST cell readable
@@ -800,201 +804,226 @@ class LcdDisplay:
             self._hud_bottom_version += 1
 
     # ─── Crew view ──────────────────────────────────────────────────────
+    #
+    # Layout rule: every piece of text is fitted to a box of known width.
+    # Text that is too wide is shortened with an ellipsis, and rows get
+    # shorter before any are dropped, so nothing can run off the panel
+    # however many people or spacecraft the feed reports.
+
+    _CREW_MARGIN = 8
+    _CREW_LIST_TOP = 74
+    _CREW_GROUP_HDR_H = 20       # location header row
+    _CREW_GROUP_GAP = 6          # space between location groups
+    _CREW_ROW_HEIGHTS = (22, 20, 18, 16, 15)  # tried in order, roomiest first
+    _CREW_CRAFT_MAX_W = 126      # widest the craft column may get
+    _CREW_COL_GAP = 10           # minimum gap between name and craft
+    _CREW_WHITE: RGB = (255, 255, 255)
+    _CREW_DIM: RGB = (150, 150, 150)
 
     def _init_crew_view(self):
         """Pre-allocate resources for the People in Space view."""
         self._crew_img = Image.new('RGB', (self.width, self.height), (0, 0, 0))
         self._crew_cache_key: Optional[str] = None
 
+        self._crew_title_font = self._get_font(None, 14)
+        self._crew_stats_lbl_font = self._get_font(None, 10)
+        self._crew_stats_val_font = self._get_font(None, 14)
+        self._crew_group_font = self._get_font(None, 12)
+        self._crew_list_font = self._get_font(None, 11)
+        self._crew_footer_font = self._get_font(None, 10)
+        # Stale-data warnings share the ISS view's amber LAST color.
+        self._crew_warn_color: RGB = self._resolved["age"].value.color
+
     def invalidate_crew_cache(self):
         """Reset crew view cache so the next render_crew_view() redraws."""
         self._crew_cache_key = None
 
-        # Pre-resolve fonts at sizes needed for crew view
-        self._crew_title_font = self._get_font(None, 13)
-        self._crew_stats_lbl_font = self._get_font(None, 10)
-        self._crew_stats_val_font = self._get_font(None, 14)
-        self._crew_header_font = self._get_font(None, 12)
-        self._crew_list_font = self._get_font(None, 11)
-        self._crew_footer_font = self._get_font(None, 9)
-        self._crew_footer_val_font = self._get_font(None, 12)
-
     @staticmethod
-    def _draw_dashed_line(draw, x0, x1, y, color, dash=4, gap=3):
-        """Draw a horizontal dashed line."""
-        x = x0
-        while x < x1:
-            end = min(x + dash, x1)
-            draw.line([x, y, end, y], fill=color, width=1)
-            x += dash + gap
+    def _text_w(draw, text: str, font) -> int:
+        return draw.textbbox((0, 0), text, font=font)[2]
+
+    def _fit_text(self, draw, text: str, font, max_w: int) -> str:
+        """Return text, shortened with an ellipsis if wider than max_w."""
+        if self._text_w(draw, text, font) <= max_w:
+            return text
+        while len(text) > 1 and self._text_w(draw, text + "…", font) > max_w:
+            text = text[:-1]
+        return text.rstrip() + "…"
 
     def _center_text(self, draw, text, y, font, color):
-        """Draw text horizontally centered."""
-        bbox = draw.textbbox((0, 0), text, font=font)
-        tw = bbox[2] - bbox[0]
+        """Draw text horizontally centered, fitted to the margins."""
+        text = self._fit_text(draw, text, font, self.width - 2 * self._CREW_MARGIN)
+        tw = self._text_w(draw, text, font)
         draw.text(((self.width - tw) // 2, y), text, fill=color, font=font)
 
-    def _draw_label_value_row(self, draw, labels, values,
-                              lbl_font, val_font,
-                              label_y, value_y, margin, color):
-        """Draw label/value columns with equal gaps between edges.
+    def _draw_crew_columns(self, draw, items, label_y, value_y):
+        """Draw label-over-value columns of equal, fixed width.
 
-        First column is anchored to the left margin and the last to the right;
-        any columns in between are spaced so the gap between adjacent edges
-        is uniform, which keeps wide and narrow columns from crowding.
+        The columns divide the width evenly and each text is fitted to its
+        column, so the row is the same width whatever the values are. First
+        column is left-aligned, last right-aligned, the rest centered.
         """
-        W = self.width
-        n = len(labels)
-        if n == 0:
-            return
+        n = len(items)
+        col_w = (self.width - 2 * self._CREW_MARGIN) // n
+        for i, (label, value) in enumerate(items):
+            x0 = self._CREW_MARGIN + i * col_w
+            for text, font, y, color in (
+                (label, self._crew_stats_lbl_font, label_y, self._CREW_DIM),
+                (value, self._crew_stats_val_font, value_y, self._CREW_WHITE),
+            ):
+                text = self._fit_text(draw, text, font, col_w - 6)
+                tw = self._text_w(draw, text, font)
+                if i == 0:
+                    x = x0 + 2
+                elif i == n - 1:
+                    x = x0 + col_w - 2 - tw
+                else:
+                    x = x0 + (col_w - tw) // 2
+                draw.text((x, y), text, fill=color, font=font)
 
-        col_dims = []
-        for lbl, val in zip(labels, values):
-            lbl_w = draw.textbbox((0, 0), lbl, font=lbl_font)[2]
-            val_w = draw.textbbox((0, 0), val, font=val_font)[2]
-            col_dims.append((max(lbl_w, val_w), lbl_w, val_w))
+    def crew_age_label(self, astros_data) -> str:
+        """Footer text for the age of the crew data, to the minute.
 
-        left_edge = margin + 2
-        right_edge = W - margin - 2
-
-        if n == 1:
-            cxs = [(W - col_dims[0][0]) // 2]
+        Part of the crew cache key, so the view redraws when it changes.
+        """
+        if astros_data is None:
+            return ""
+        age = max(0, int(time.monotonic() - astros_data.fetched_mono))
+        if age < 60:
+            text = "UPDATED JUST NOW"
         else:
-            total_col_w = sum(c[0] for c in col_dims)
-            gap = max(0.0, (right_edge - left_edge - total_col_w) / (n - 1))
-            cxs = []
-            x = float(left_edge)
-            for col_w, _, _ in col_dims:
-                cxs.append(int(round(x)))
-                x += col_w + gap
+            text = f"UPDATED {_format_age(age).upper()} AGO"
+        if age > _CREW_STALE_SEC:
+            text = "NO LINK - " + text
+        return text
 
-        for i, ((col_w, lbl_w, val_w), lbl, val) in enumerate(zip(col_dims, labels, values)):
-            cx = cxs[i]
-            lx = cx + (col_w - lbl_w) // 2
-            vx = cx + (col_w - val_w) // 2
-            draw.text((lx, label_y), lbl, fill=color, font=lbl_font)
-            draw.text((vx, value_y), val, fill=color, font=val_font)
+    def _crew_layout(self, crew):
+        """Group the crew by location and pick a row height that fits.
+
+        Returns (order, groups, row_h, capacity): location names in display
+        order (ISS, Tiangong, then the rest by name), members per location,
+        the row height, and how many member rows fit. capacity is less than
+        len(crew) only when even the tightest row height isn't enough.
+        """
+        groups: dict = {}
+        for member in crew:
+            groups.setdefault(member.location, []).append(member)
+        for members in groups.values():
+            members.sort(key=lambda m: (m.craft.upper(), m.name.upper()))
+        order = sorted(groups, key=lambda g: (g != "ISS", g != "TIANGONG", g))
+
+        avail = self._crew_list_bottom - self._CREW_LIST_TOP
+        fixed = (len(order) * self._CREW_GROUP_HDR_H
+                 + max(0, len(order) - 1) * self._CREW_GROUP_GAP)
+        n = len(crew)
+        row_h = next((h for h in self._CREW_ROW_HEIGHTS if fixed + n * h <= avail),
+                     self._CREW_ROW_HEIGHTS[-1])
+        capacity = min(n, max(0, (avail - fixed) // row_h))
+        return order, groups, row_h, capacity
+
+    @property
+    def _crew_list_bottom(self) -> int:
+        return self.height - 32  # footer rule sits just below
 
     def render_crew_view(self, astros_data) -> bool:
-        """Render the crew status monitor view into _frame_buf and send to display.
+        """Render the People in Space view into _frame_buf and send it.
 
-        Returns True if a frame was sent (data changed), False if cached.
+        astros_data may be None (nothing fetched yet), which draws a NO DATA
+        screen. Returns True if a frame was sent, False if nothing changed.
         """
         self._resync_after_reinit_if_needed()
-        key = f"{astros_data.count}|" + "|".join(
-            f"{c.name}:{c.craft}" for c in astros_data.crew
-        )
+        age_label = self.crew_age_label(astros_data)
+        if astros_data is None:
+            key = "nodata"
+        else:
+            key = f"{astros_data.expedition}|{age_label}|" + "|".join(
+                f"{c.name}:{c.craft}:{c.location}" for c in astros_data.crew
+            )
         if key == self._crew_cache_key:
             return False
 
         img = self._crew_img
         draw = ImageDraw.Draw(img)
-        W = self.width
-        color = (255, 255, 255)
-        margin = 8
+        W, H, M = self.width, self.height, self._CREW_MARGIN
+        white, dim = self._CREW_WHITE, self._CREW_DIM
 
-        # Clear to black
-        draw.rectangle([0, 0, W, self.height], fill=(0, 0, 0))
+        draw.rectangle([0, 0, W, H], fill=(0, 0, 0))
 
-        # ── Section 1: Title ──
-        sp = 4  # spacing above/below lines
-        self._center_text(draw, "HUMAN SPACEFLIGHT STATUS MONITOR",
-                          6, self._crew_title_font, color)
-        draw.line([margin, 26, W - margin, 26], fill=color, width=1)
+        # ── Title ──
+        self._center_text(draw, "PEOPLE IN SPACE", 6, self._crew_title_font, white)
+        draw.line([M, 27, W - M, 27], fill=white, width=1)
 
-        # ── Section 2: Status summary (label-over-value) ──
-        num_craft = len(set(c.craft for c in astros_data.crew))
-        stats_labels = ["CREW IN ORBIT", "ACTIVE CRAFT", "STATUS"]
-        stats_values = [str(astros_data.count), str(num_craft), "NOMINAL"]
-        self._draw_label_value_row(
-            draw, stats_labels, stats_values,
-            self._crew_stats_lbl_font, self._crew_stats_val_font,
-            label_y=26 + sp + 2, value_y=26 + sp + 16, margin=margin, color=color)
-        line2_y = 26 + sp + 16 + 18 + sp
-        draw.line([margin, line2_y, W - margin, line2_y], fill=color, width=1)
+        crew = list(astros_data.crew) if astros_data is not None else []
+        expedition = astros_data.expedition if astros_data is not None else None
 
-        # ── Section 3: Column headers ──
-        hdr_y = line2_y + sp + 2
-        draw.text((margin + 2, hdr_y), "CREW MEMBER",
-                  fill=color, font=self._crew_header_font)
-        craft_hdr = "CRAFT"
-        bbox = draw.textbbox((0, 0), craft_hdr, font=self._crew_header_font)
-        craft_hdr_w = bbox[2] - bbox[0]
-        draw.text((W - margin - 2 - craft_hdr_w, hdr_y), craft_hdr,
-                  fill=color, font=self._crew_header_font)
-        line3_y = hdr_y + 18 + sp
-        draw.line([margin, line3_y, W - margin, line3_y], fill=color, width=1)
+        # ── Summary: three fixed columns ──
+        self._draw_crew_columns(draw, [
+            ("IN ORBIT", str(len(crew)) if astros_data is not None else "--"),
+            ("SPACECRAFT", str(len({c.craft for c in crew})) if astros_data is not None else "--"),
+            ("EXPEDITION", str(expedition) if expedition is not None else "--"),
+        ], label_y=33, value_y=46)
+        draw.line([M, 68, W - M, 68], fill=white, width=1)
 
-        # ── Section 4: Crew table ──
-        # Group by craft, sort names alphabetically, ISS first
-        crafts: dict[str, list[str]] = {}
-        for member in astros_data.crew:
-            crafts.setdefault(member.craft, []).append(member.name)
-        for names in crafts.values():
-            names.sort()
-        craft_order = sorted(
-            crafts.keys(),
-            key=lambda c: (0 if c.upper() == "ISS" else 1, c.upper())
-        )
+        # ── Crew list, grouped by location ──
+        hidden = 0
+        if astros_data is None:
+            mid = (self._CREW_LIST_TOP + self._crew_list_bottom) // 2
+            self._center_text(draw, "NO DATA", mid - 16, self._crew_stats_val_font, white)
+            self._center_text(draw, "WAITING FOR THE CREW FEED", mid + 6,
+                              self._crew_footer_font, dim)
+        else:
+            order, groups, row_h, capacity = self._crew_layout(crew)
+            list_font, group_font = self._crew_list_font, self._crew_group_font
+            y = self._CREW_LIST_TOP
+            shown = 0
+            for gi, location in enumerate(order):
+                if gi:
+                    y += self._CREW_GROUP_GAP
+                if y + self._CREW_GROUP_HDR_H > self._crew_list_bottom:
+                    break  # only with an absurd number of locations
+                count = str(len(groups[location]))
+                count_w = self._text_w(draw, count, group_font)
+                label = self._fit_text(draw, location, group_font,
+                                       W - 2 * M - 4 - count_w - self._CREW_COL_GAP)
+                draw.text((M + 2, y + 2), label, fill=white, font=group_font)
+                draw.text((W - M - 2 - count_w, y + 2), count, fill=white, font=group_font)
+                rule_y = y + self._CREW_GROUP_HDR_H - 2
+                draw.line([M, rule_y, W - M, rule_y], fill=dim, width=1)
+                y += self._CREW_GROUP_HDR_H
 
-        y = line3_y + sp + 2
-        line_h = 22
-        sep_h = 12
-        bottom_zone = self.height - 40  # reserve space for footer
+                for member in groups[location]:
+                    if shown >= capacity:
+                        break
+                    craft = self._fit_text(draw, member.craft.upper(), list_font,
+                                           self._CREW_CRAFT_MAX_W)
+                    craft_w = self._text_w(draw, craft, list_font)
+                    name = self._fit_text(
+                        draw, member.name.upper(), list_font,
+                        W - 2 * M - 4 - craft_w - self._CREW_COL_GAP)
+                    text_y = y + (row_h - 13) // 2
+                    draw.text((M + 2, text_y), name, fill=white, font=list_font)
+                    draw.text((W - M - 2 - craft_w, text_y), craft, fill=dim, font=list_font)
+                    y += row_h
+                    shown += 1
+            hidden = len(crew) - shown
 
-        # Flatten to rows first so overflow can be decided up front: a
-        # dashed separator between craft groups (not before the first),
-        # then one row per member.
-        rows: list[Optional[tuple[str, str]]] = []  # None = separator
-        for ci, craft_name in enumerate(craft_order):
-            if ci > 0:
-                rows.append(None)
-            rows.extend((name.upper(), craft_name.upper())
-                        for name in crafts[craft_name])
-
-        # If everything doesn't fit, keep one row free for the "..." marker
-        # so it stays above the footer.
-        total_h = sum(sep_h if r is None else line_h for r in rows)
-        limit = bottom_zone if y + total_h <= bottom_zone else bottom_zone - line_h
-
-        for row in rows:
-            row_h = sep_h if row is None else line_h
-            if y + row_h > limit:
-                draw.text((margin + 2, y), "...",
-                          fill=color, font=self._crew_list_font)
-                break
-            if row is None:
-                self._draw_dashed_line(draw, margin + 2, W - margin - 2,
-                                       y, color)
-            else:
-                name, craft_label = row
-                bbox = draw.textbbox((0, 0), craft_label, font=self._crew_list_font)
-                craft_w = bbox[2] - bbox[0]
-                draw.text((margin + 2, y), name,
-                          fill=color, font=self._crew_list_font)
-                draw.text((W - margin - 2 - craft_w, y), craft_label,
-                          fill=color, font=self._crew_list_font)
-            y += row_h
-
-        # ── Section 5: Bottom status bar (labels + values) ──
-        footer_line_y = self.height - 38
-        draw.line([margin, footer_line_y, W - margin, footer_line_y],
-                  fill=color, width=1)
-
-        # Build per-craft footer items dynamically
-        footer_labels = []
-        footer_values = []
-        for craft_name in craft_order:
-            footer_labels.append(craft_name.upper())
-            footer_values.append(str(len(crafts[craft_name])))
-        footer_labels.append("MSG")
-        footer_values.append("SUCCESS")
-
-        self._draw_label_value_row(
-            draw, footer_labels, footer_values,
-            self._crew_footer_font, self._crew_footer_val_font,
-            label_y=footer_line_y + sp, value_y=footer_line_y + sp + 14,
-            margin=margin, color=color)
+        # ── Footer: data age on the left, overflow count on the right ──
+        footer_rule_y = H - 28
+        footer_y = H - 21
+        draw.line([M, footer_rule_y, W - M, footer_rule_y], fill=white, width=1)
+        more = f"+{hidden} MORE" if hidden > 0 else ""
+        more_w = self._text_w(draw, more, self._crew_footer_font) if more else 0
+        if more:
+            draw.text((W - M - 2 - more_w, footer_y), more,
+                      fill=white, font=self._crew_footer_font)
+        if age_label:
+            stale = age_label.startswith("NO LINK")
+            age_text = self._fit_text(
+                draw, age_label, self._crew_footer_font,
+                W - 2 * M - 4 - more_w - (self._CREW_COL_GAP if more else 0))
+            draw.text((M + 2, footer_y), age_text,
+                      fill=self._crew_warn_color if stale else dim,
+                      font=self._crew_footer_font)
 
         # Convert to RGB565 and write to frame buffer
         rgb565_bytes = self._image_to_rgb565_bytes(img)

@@ -517,6 +517,7 @@ class DisplayRenderer(threading.Thread):
         self._active_view: int = ViewToggle.ISS_VIEW
         self._crew_data = None
         self._crew_rendered = False
+        self._crew_age_label: Optional[str] = None
         # Optional frame-time ring buffer (enabled by ISS_PERF_LOG=1).
         # Stores last 256 ISS-frame render durations in milliseconds.
         # Histogram is only formatted on demand to avoid eating the savings.
@@ -636,14 +637,21 @@ class DisplayRenderer(threading.Thread):
             self._handle_render_error(lcd)
 
     def _run_crew_frame(self, lcd):
-        """Render the crew view (static, re-render only on data change)."""
+        """Render the crew view (static, re-render only when something changes).
+
+        Redraws on a view switch, on new crew data, and when the footer's
+        data-age text ticks over (once a minute). With no crew data yet it
+        draws the NO DATA screen instead of leaving the last globe frame up.
+        """
         with self._lock:
             crew_data = self._crew_data
-            need_render = (not self._crew_rendered) and (crew_data is not None)
+            rendered = self._crew_rendered
+        age_label = lcd.crew_age_label(crew_data)
 
-        if need_render:
+        if not rendered or age_label != self._crew_age_label:
             try:
                 lcd.render_crew_view(crew_data)
+                self._crew_age_label = age_label
                 with self._lock:
                     # Identity check: only mark rendered if no invalidation
                     # (set_view / set_crew_data) fired during the render.

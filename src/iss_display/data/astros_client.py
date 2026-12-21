@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Optional
 
 import requests
@@ -21,7 +21,22 @@ _RETRY_AFTER_FAILURE = 60.0  # back off to this cadence after a failed fetch
 @dataclass(frozen=True)
 class CrewMember:
     name: str
-    craft: str
+    craft: str  # the vehicle they launched on, e.g. "Crew-13 Dragon"
+    on_iss: Optional[bool] = None  # None when the feed doesn't say
+
+    @property
+    def location(self) -> str:
+        """Where this person is, for grouping: ISS, TIANGONG, or their craft.
+
+        The feed only flags the ISS. Everyone else who flew up on a Shenzhou
+        is on Tiangong; anything else is a free-flying craft, grouped under
+        its own name.
+        """
+        if self.on_iss:
+            return "ISS"
+        if self.craft.upper().startswith("SHENZHOU"):
+            return "TIANGONG"
+        return self.craft.upper()
 
 
 @dataclass(frozen=True)
@@ -29,6 +44,10 @@ class AstrosData:
     count: int
     crew: List[CrewMember]
     timestamp: float
+    expedition: Optional[int] = None  # current ISS expedition number
+    # Monotonic fetch time, for showing data age. The wall clock can't be
+    # used: the Pi has no RTC and steps its clock after boot.
+    fetched_mono: float = field(default_factory=time.monotonic)
 
 
 class AstrosClient:
@@ -92,12 +111,19 @@ class AstrosClient:
             for p in people:
                 if not isinstance(p, dict) or "name" not in p or "spacecraft" not in p:
                     raise ValueError(f"malformed crew entry: {p!r}")
-                crew.append(CrewMember(name=p["name"], craft=p["spacecraft"]))
+                on_iss = p.get("iss")
+                crew.append(CrewMember(
+                    name=str(p["name"]),
+                    craft=str(p["spacecraft"]),
+                    on_iss=on_iss if isinstance(on_iss, bool) else None,
+                ))
 
+            expedition = data.get("iss_expedition")
             new_data = AstrosData(
                 count=data.get("number", len(crew)),
                 crew=crew,
                 timestamp=time.time(),
+                expedition=expedition if isinstance(expedition, int) else None,
             )
             with self._lock:
                 recovered_after = self._consecutive_failures
